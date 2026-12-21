@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0F9D7A">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>口袋工具箱 · 无感记账 & 归物本</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="styles.css?v=2.7.0">
+</head>
+<body>
+  <div class="workspace">
+    <!-- 手机主体外壳（宽屏居中展示手机框，手机端自动全屏） -->
+    <div class="phone-shell" id="phoneShell">
+      <div class="app-frame">
+        <!-- 顶部状态与标题栏 -->
+        <header class="app-header">
+          <div class="header-left">
+            <h1 class="header-title" id="headerTitle">口袋工具箱</h1>
+            <span class="env-badge" id="envBadge" title="当前运行环境">预览版</span>
+          </div>
+          <div class="header-actions" id="headerActions"></div>
+        </header>
+
+        <!-- 动态模块视图容器 -->
+        <main class="app-main" id="appMain" role="main"></main>
+
+        <!-- 底部导航栏（由 js/app.js 按用户自定义配置动态渲染） -->
+        <nav class="tab-bar" id="tabBar" aria-label="主导航"></nav>
+
+        <!-- 主操作悬浮按钮（记账/归物页右下角拇指热区） -->
+        <button class="fab-add hidden" id="fabAddBtn" type="button" aria-label="添加"></button>
+
+        <!-- 移动端悬浮调试按钮（仅窄屏预览显示，安卓壳自动隐藏） -->
+        <button class="fab-sim" id="fabSim" type="button" title="模拟支付通知">
+          <span data-icon="bolt"></span>
+        </button>
+
+        <!-- 底部弹层容器 -->
+        <div class="modal-backdrop hidden" id="modalBackdrop">
+          <div class="modal-sheet" id="modalSheet" role="dialog" aria-modal="true"></div>
+        </div>
+
+        <!-- 轻量 Toast 提示容器 -->
+        <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <!-- 电脑端侧边模拟面板：模拟安卓通知栏监听收到微信/支付宝付款 -->
+    <aside class="sim-panel" id="simPanel" aria-label="电脑端模拟调试面板">
+      <div class="sim-header">
+        <div>
+          <div class="sim-title">电脑端 · 模拟通知栏</div>
+          <div class="sim-subtitle">模拟安卓 <code>NotificationListenerService</code> 捕获微信 / 支付宝付款</div>
+        </div>
+        <button class="icon-btn sim-close" id="simCloseBtn" type="button" aria-label="关闭模拟面板">✕</button>
+      </div>
+
+      <div class="sim-section">
+        <div class="sim-section-label">一键模拟常见付款场景</div>
+        <div class="sim-grid" id="simPresets"></div>
+      </div>
+
+      <div class="sim-section">
+        <div class="sim-section-label">自定义通知文本测试</div>
+        <div class="sim-channel-row">
+          <label class="chip-radio">
+            <input type="radio" name="simChannel" value="wechat" checked>
+            <span>微信支付</span>
+          </label>
+          <label class="chip-radio">
+            <input type="radio" name="simChannel" value="alipay">
+            <span>支付宝</span>
+          </label>
+        </div>
+        <textarea id="simRawText" class="sim-textarea" rows="3" placeholder="例如：微信支付：向喜茶付款金额32.00元"></textarea>
+        <button class="btn btn-primary btn-block" id="simSendRawBtn" type="button">发送模拟通知</button>
+      </div>
+
+      <div class="sim-section">
+        <div class="sim-section-label">最近触发日志</div>
+        <div class="sim-log" id="simLog">
+          <div class="sim-log-empty">点击上方场景按钮，看看“静默入账 / 待确认 / 大额提示归物本”怎么联动。</div>
+        </div>
+      </div>
+
+      <div class="sim-tip">
+        <strong>提示：</strong>将来套上安卓外壳后，只需把 <code>js/bridge.js</code> 的模拟入口接到真实 <code>NotificationListenerService</code>，界面与规则代码无需重写。
+      </div>
+    </aside>
+  </div>
+
+  <!-- 按依赖顺序加载 classic script，确保双击 index.html (file://) 也能直接运行 -->
+  <script src="js/icons.js?v=2.7.0"></script>
+  <script src="js/emoji-lib.js?v=2.7.0"></script>
+  <script src="js/db.js?v=2.7.0"></script>
+  <script src="js/storage.js?v=2.7.0"></script>
+  <script src="js/app-rules.js?v=2.7.0"></script>
+  <script src="js/rules.js?v=2.7.0"></script>
+  <script src="js/cloud.js?v=2.7.0"></script>
+  <script src="js/ai-parser.js?v=2.7.0"></script>
+  <script src="js/bridge.js?v=2.7.0"></script>
+  <script src="js/registry.js?v=2.7.0"></script>
+  <script src="js/modules/home.js?v=2.7.0"></script>
+  <script src="js/modules/ledger.js?v=2.7.0"></script>
+  <script src="js/modules/assets.js?v=2.7.0"></script>
+  <script src="js/modules/adskip.js?v=2.7.0"></script>
+  <script src="js/modules/settings.js?v=2.7.0"></script>
+  <script src="js/app.js?v=2.7.0"></script>
+</body>
+</html>
