@@ -35,6 +35,7 @@
     if (cloned.settings) {
       cloned.settings.cloudBackupToken = '';
       cloned.settings.aiApiKey = '';
+      cloned.settings.quotaGistToken = '';
     }
     return cloned;
   }
@@ -106,12 +107,14 @@
   }
 
   async function buildBackupPayload(state) {
-    let images = {};
-    if (window.Toolbox.Images) {
-      try {
-        images = await window.Toolbox.Images.getAll();
-      } catch (e) {
-        images = {};
+    if (window.Toolbox.Storage.hasReadError()) throw new Error('本地读取异常，已阻止生成空备份');
+    const images = {};
+    const photoIds = (state.assets || []).filter(a => a.hasImage).map(a => a.id);
+    if (photoIds.length) {
+      const all = await window.Toolbox.Images.getAll();
+      for (const id of photoIds) {
+        if (!all[id]) throw new Error('物品照片不完整，已暂停备份，请检查照片');
+        images[id] = all[id];
       }
     }
     return {
@@ -126,9 +129,24 @@
     const incomingState = parsed && parsed.state && typeof parsed.state === 'object'
       ? parsed.state
       : parsed;
-    if (!incomingState || typeof incomingState !== 'object') {
-      throw new Error('格式无效');
+    const record = v => v && typeof v === 'object' && !Array.isArray(v);
+    const validList = list => Array.isArray(list) && list.every(v => record(v) && typeof v.id === 'string' && v.id) &&
+      new Set(list.map(v => v.id)).size === list.length;
+    if (!record(incomingState) || (parsed.app && parsed.app !== 'pocket-toolbox') ||
+        !record(incomingState.settings) || !validList(incomingState.transactions) || !validList(incomingState.assets) ||
+        incomingState.transactions.some(t => !Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0 || !['expense','income','refund','ignore'].includes(t.type)) ||
+        incomingState.assets.some(a => !a.name || !Number.isFinite(Number(a.price))) ||
+        (parsed.images != null && !record(parsed.images)) ||
+        (incomingState.adSkip != null && !record(incomingState.adSkip))) {
+      throw new Error('备份格式不完整，未覆盖原数据');
     }
+    for (const key of ['rules','templates','ledgers','recurringBills','customCategories']) {
+      const list = incomingState[key];
+      if (list != null && (!Array.isArray(list) || !list.every(record))) throw new Error('备份列表无效');
+    }
+    if (incomingState.version > window.Toolbox.Storage.createDefaultData(false).version) throw new Error('请先更新轻匣，再恢复新版备份');
+    if (uploading) throw new Error('备份上传中，请稍后恢复');
+    if (app.restoring) throw new Error('已有恢复操作正在执行');
     const localToken = app.state.settings.cloudBackupToken || '';
     const localEnabled = Boolean(app.state.settings.cloudBackupEnabled);
     const localRepo = app.state.settings.cloudBackupRepo || 'laccant2026/pocket-toolbox-android';
@@ -141,7 +159,10 @@
     const localAiModel = app.state.settings.aiModel || '';
 
     const defaults = window.Toolbox.Storage.createDefaultData(false);
-    app.state = Object.assign(defaults, incomingState, {
+    const next = Object.assign({}, defaults, incomingState, {
+      version: defaults.version,
+      moduleVersion: window.Toolbox.MODULE_VERSION,
+      adSkip: Object.assign({}, defaults.adSkip, incomingState.adSkip || {}),
       settings: Object.assign(defaults.settings, incomingState.settings || {}, {
         cloudBackupToken: localToken,
         cloudBackupEnabled: localEnabled,
@@ -155,11 +176,41 @@
         aiModel: localAiModel
       })
     });
-    let imgCount = 0;
-    if (parsed && parsed.images && window.Toolbox.Images) {
-      imgCount = await window.Toolbox.Images.importMap(parsed.images);
+    const pictures = Object.create(null);
+    for (const asset of next.assets) {
+      if (!asset.hasImage) continue;
+      const value = (parsed.images || {})[asset.id];
+      if (typeof value !== 'string' || !/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[a-z0-9+/]+={0,2}$/i.test(value)) throw new Error('备份缺少物品照片，未覆盖原数据');
+      pictures[asset.id] = value;
     }
-    app.saveAndRefresh(true, true);
+    for (const key of ['keywords','whitelistApps','targetApps','appRules','logs']) {
+      if (!Array.isArray(next.adSkip[key])) throw new Error('净屏备份格式不正确');
+    }
+    if (!next.adSkip.appRules.every(record) || !next.adSkip.logs.every(record)) throw new Error('净屏规则或日志格式不正确');
+    cancelAutoBackup();
+    const storage = window.Toolbox.Storage;
+    const raw = localStorage.getItem(storage.STORAGE_KEY);
+    if (!storage.save(next, true)) {
+      storage.syncActiveCategories(app.state);
+      throw new Error('恢复失败，请检查存储空间后重试');
+    }
+    let imgCount = 0;
+    app.restoring = true;
+    try {
+      if (Object.keys(pictures).length) imgCount = await window.Toolbox.Images.importMap(pictures);
+    } catch (err) {
+      if (raw == null) localStorage.removeItem(storage.STORAGE_KEY);
+      else localStorage.setItem(storage.STORAGE_KEY, raw);
+      storage.syncActiveCategories(app.state);
+      throw err;
+    } finally {
+      app.restoring = false;
+    }
+    app.state = next;
+    app.unsaved = false;
+    app.updateBadges();
+    app.renderCurrent();
+    try { window.Toolbox.Bridge.syncAdSkipConfig(next.adSkip); } catch (_) { app.toast('净屏设置将在重启后同步'); }
     return imgCount;
   }
 
@@ -257,6 +308,7 @@
       const rawRes = await fetch(meta.download_url, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
+      if (!rawRes.ok) throw new Error('备份下载失败（HTTP ' + rawRes.status + '）');
       rawText = await rawRes.text();
     } else {
       throw new Error('远端文件内容为空');
@@ -266,11 +318,17 @@
     return { imgCount, exportedAt: parsed.exportedAt || '' };
   }
 
+  function cancelAutoBackup() {
+    clearTimeout(autoTimer);
+    pendingRetry = false;
+  }
+
   function scheduleAutoBackup(app) {
     const s = app && app.state && app.state.settings;
     if (!s || !s.cloudBackupEnabled || !s.cloudBackupToken || !s.cloudBackupRepo) return;
     clearTimeout(autoTimer);
     autoTimer = setTimeout(() => {
+      if (app.unsaved || !app.state.settings.cloudBackupEnabled) return;
       uploadToGitHub(app, true).catch((err) => {
         console.warn('自动云备份失败：', err.message);
       });
@@ -278,6 +336,7 @@
   }
 
   window.Toolbox.Cloud = {
+    cancelAutoBackup,
     buildBackupPayload,
     applyBackupPayload,
     uploadToGitHub,

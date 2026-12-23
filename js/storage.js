@@ -1,6 +1,8 @@
 /* 本地数据持久化与演示数据（未来可无缝替换为 Android SQLite / Room） */
 (function () {
   window.Toolbox = window.Toolbox || {};
+  /* 单一版本源：严格遵循 SemVer（大重构.新功能.修Bug，禁止跳号） */
+  window.Toolbox.MODULE_VERSION = '3.10.0';
 
   const STORAGE_KEY = 'pocket_toolbox_state_v1';
 
@@ -70,8 +72,7 @@
     const useDemo = typeof forceDemo === 'boolean' ? forceDemo : !isAndroidShell();
     return {
       version: 15,
-      moduleVersion: '2.7.0',
-      shellVersion: '1.0',
+      moduleVersion: window.Toolbox.MODULE_VERSION,
       demoDataStripped: !useDemo,
       settings: {
         silentAutoRecord: true,
@@ -90,7 +91,7 @@
         cloudBackupLastAt: '',
         themeMode: 'auto', // auto | light | dark
         dedupWindowSec: 30,
-        autoMergeBurstSec: 5, // 同渠道 5 秒内连续两笔不同金额扣款（如买券+运费）自动合二为一，可随时拆回
+        autoMergeBurstSec: 0, // 仅明确同一订单的拆分扣款可选合并
         dupAction: 'confirm', // confirm=放入待确认让我选择是否记账 | skip=直接跳过
         notifyOnAutoRecord: true, // 自动记账后弹出系统顶部小横幅确认已记上
         smsListenEnabled: true, // 银行/花呗/白条动账短信监听
@@ -102,6 +103,11 @@
         aiApiKey: '',
         aiBaseUrl: '',
         aiModel: '',
+        /* 时额模块：私有 GitHub Gist 同步配置（Token 仅存本机，绝不写入云端备份） */
+        quotaGistToken: '',
+        quotaGistId: '',
+        quotaRefreshSec: 30,
+        quotaWarnPct: 20,
         /* 底部导航栏中间可自由固定的程序 ID（顺序即显示顺序，最多 3 个） */
         pinnedTabs: ['ledger']
       },
@@ -442,6 +448,7 @@
     }, a || {});
   }
 
+  let readFailed = false;
   function load() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -451,6 +458,10 @@
         return fresh;
       }
       const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.transactions) || !Array.isArray(parsed.assets) ||
+          !parsed.settings || typeof parsed.settings !== 'object' || Array.isArray(parsed.settings)) {
+        throw new Error('本地数据结构不完整');
+      }
       const defaults = createDefaultData();
       const parsedAdSkip = parsed.adSkip || {};
       const merged = Object.assign(defaults, parsed, {
@@ -494,7 +505,7 @@
         });
         save(merged);
       }
-      // v13 升级：自动将系统通话/拨号/联系人加入开屏跳广告白名单，减少打电话时触发 ColorOS 风控暂停无障碍
+      // v13 升级：自动将系统通话/拨号/联系人加入净屏白名单，减少打电话时触发 ColorOS 风控暂停无障碍
       if ((Number(parsed.version) || 0) < 13) {
         const callPkgs = [
           'com.android.incallui', 'com.oplus.dialer', 'com.coloros.dialer',
@@ -519,6 +530,7 @@
       syncActiveCategories(merged);
       return merged;
     } catch (e) {
+      readFailed = true;
       console.warn('读取本地存储失败，使用默认数据', e);
       const fallback = createDefaultData();
       syncActiveCategories(fallback);
@@ -526,12 +538,16 @@
     }
   }
 
-  function save(data) {
+  function save(data, recovery = false) {
+    if (readFailed && !recovery) return false;
     try {
       syncActiveCategories(data);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      readFailed = false;
+      return true;
     } catch (e) {
       console.warn('保存本地存储失败', e);
+      return false;
     }
   }
 
@@ -545,6 +561,7 @@
 
   window.Toolbox.Storage = {
     STORAGE_KEY,
+    hasReadError: () => readFailed,
     DEFAULT_EXPENSE_CATEGORIES,
     EXPENSE_CATEGORIES,
     ASSET_CATEGORIES,

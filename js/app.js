@@ -1,4 +1,4 @@
-/* 口袋工具箱主控制器 */
+/* 轻匣主控制器 */
 (function () {
   const TB = window.Toolbox;
 
@@ -29,7 +29,7 @@
     },
     {
       title: '索尼耳机旗舰店（大额消费）',
-      sub: '支付宝 · 触发「纳入归物本」轻提示',
+      sub: '支付宝 · 触发「纳入惜物」轻提示',
       channel: 'alipay',
       amountText: '-¥399.00',
       amountColor: '#4F52E6',
@@ -70,7 +70,20 @@
       .replace(/'/g, '&#39;');
   }
 
+  const diagKey = 'ptRecognitionSession1';
+  function readRecognitionEvents() {
+    try {
+      const list = JSON.parse(sessionStorage.getItem(diagKey) || '[]');
+      return Array.isArray(list) ? list.filter(e => e && e.tag === '识别' && typeof e.detail === 'string' && Number.isFinite(e.ts)).slice(0, 30) : [];
+    } catch (_) { return []; }
+  }
+
   const app = {
+    recognitionEvents: readRecognitionEvents(),
+    clearRecognitionEvents() {
+      this.recognitionEvents = [];
+      try { sessionStorage.removeItem(diagKey); } catch (_) {}
+    },
     state: TB.Storage.load(),
     route: 'home',
     _modalOpen: false,
@@ -109,6 +122,16 @@
       if (this._modalOpen && !fromPop) {
         this._hideModalDom();
       }
+      if (changed && route !== 'ledger' && route !== 'assets' && TB.Modules.settings && TB.Modules.settings.resetLedgerSettings) {
+        TB.Modules.settings.resetLedgerSettings();
+      }
+      if (changed && route !== 'adskip' && TB.Modules.adskip && TB.Modules.adskip.resetSettings) {
+        TB.Modules.adskip.resetSettings();
+      }
+      if (changed && route !== 'quota' && TB.Modules.quota) {
+        if (TB.Modules.quota.onLeave) TB.Modules.quota.onLeave();
+        if (TB.Modules.quota.resetSettings) TB.Modules.quota.resetSettings();
+      }
       this.route = route;
       if (changed && !fromPop && window.history && typeof window.history.pushState === 'function') {
         try {
@@ -121,53 +144,51 @@
       if (main) main.scrollTop = 0;
     },
 
-    getPinnedIds() {
-      const validIds = new Set(TB.Registry.map((m) => m.id));
-      const raw = Array.isArray(this.state.settings.pinnedTabs)
-        ? this.state.settings.pinnedTabs
-        : ['ledger'];
-      return raw.filter((id, idx) => validIds.has(id) && raw.indexOf(id) === idx).slice(0, 3);
-    },
-
+    /* 动态上下文底栏：主界面 2 项（轻匣/设置），子功能 3 项（轻匣/当前功能/当前功能设置） */
     renderTabBar() {
       const bar = document.getElementById('tabBar');
       if (!bar) return;
-      const pinnedIds = this.getPinnedIds();
       const pendingCount = this.state.transactions.filter((t) => t.status === 'pending').length;
-      const isLedgerPinned = pinnedIds.includes('ledger');
-      /* 归物本已并入无感记账，高亮时归属到 ledger */
-      const activeAppRoute = this.route === 'assets' ? 'ledger' : this.route;
+      const ledgerSetOpen = Boolean(TB.Modules.settings && TB.Modules.settings.isLedgerSettingsOpen && TB.Modules.settings.isLedgerSettingsOpen());
+      const adSkipSetOpen = Boolean(TB.Modules.adskip && TB.Modules.adskip.isSettingsOpen && TB.Modules.adskip.isSettingsOpen());
+      const quotaSetOpen = Boolean(TB.Modules.quota && TB.Modules.quota.isSettingsOpen && TB.Modules.quota.isSettingsOpen());
 
-      const items = [
-        {
-          route: 'home',
-          label: '工具箱',
-          icon: 'grid',
-          active: activeAppRoute === 'home' || (!pinnedIds.includes(activeAppRoute) && activeAppRoute !== 'settings'),
-          badge: !isLedgerPinned && pendingCount > 0 ? pendingCount : 0
-        },
-        ...pinnedIds.map((id) => {
-          const mod = TB.Registry.find((m) => m.id === id);
-          return {
-            route: mod.route,
-            label: mod.shortName || mod.name,
-            icon: mod.icon,
-            active: activeAppRoute === mod.route,
-            badge: mod.id === 'ledger' ? pendingCount : 0
-          };
-        }),
-        {
-          route: 'settings',
-          label: '设置',
-          icon: 'sliders',
-          active: activeAppRoute === 'settings',
-          badge: 0
-        }
-      ];
+      let items = [];
+      if (this.route === 'ledger' || this.route === 'assets') {
+        const isAssets = this.route === 'assets';
+        items = [
+          { action: 'home', label: '轻匣', icon: 'grid', active: false, badge: 0 },
+          {
+            action: isAssets ? 'assets' : 'ledger',
+            label: isAssets ? '惜物' : '轻账',
+            icon: isAssets ? 'box' : 'wallet',
+            active: !ledgerSetOpen,
+            badge: !isAssets ? pendingCount : 0
+          },
+          { action: 'ledgerSettings', label: '设置', icon: 'sliders', active: ledgerSetOpen, badge: 0 }
+        ];
+      } else if (this.route === 'adskip') {
+        items = [
+          { action: 'home', label: '轻匣', icon: 'grid', active: false, badge: 0 },
+          { action: 'adskip', label: '净屏', icon: 'skip', active: !adSkipSetOpen, badge: 0 },
+          { action: 'adskipSettings', label: '设置', icon: 'sliders', active: adSkipSetOpen, badge: 0 }
+        ];
+      } else if (this.route === 'quota') {
+        items = [
+          { action: 'home', label: '轻匣', icon: 'grid', active: false, badge: 0 },
+          { action: 'quota', label: '时额', icon: 'gauge', active: !quotaSetOpen, badge: 0 },
+          { action: 'quotaSettings', label: '设置', icon: 'sliders', active: quotaSetOpen, badge: 0 }
+        ];
+      } else {
+        items = [
+          { action: 'home', label: '轻匣', icon: 'grid', active: this.route === 'home', badge: pendingCount },
+          { action: 'settings', label: '设置', icon: 'sliders', active: this.route === 'settings', badge: 0 }
+        ];
+      }
 
       bar.style.gridTemplateColumns = `repeat(${items.length}, 1fr)`;
       bar.innerHTML = items.map((item) => `
-        <button class="tab-btn ${item.active ? 'active' : ''}" data-route="${esc(item.route)}" type="button">
+        <button class="tab-btn ${item.active ? 'active' : ''}" data-action="${esc(item.action)}" type="button">
           <span class="tab-icon">${TB.icon(item.icon, 20)}</span>
           <span class="tab-label">${esc(item.label)}</span>
           ${item.badge > 0 ? `<span class="tab-badge">${item.badge > 99 ? '99+' : item.badge}</span>` : ''}
@@ -175,122 +196,47 @@
       `).join('');
 
       bar.querySelectorAll('.tab-btn').forEach((btn) => {
-        btn.addEventListener('click', () => this.navigate(btn.getAttribute('data-route')));
-      });
-    },
-
-    openTabBarModal() {
-      const renderSheet = () => {
-        const pinnedIds = this.getPinnedIds();
-        const maxSlots = 3;
-
-        const pinnedHtml = pinnedIds.length === 0
-          ? '<div style="font-size:12px;color:var(--text-faint);padding:10px 0;">当前没有固定任何程序，底栏仅保留「工具箱」与「设置」。</div>'
-          : pinnedIds.map((id, idx) => {
-              const mod = TB.Registry.find((m) => m.id === id);
-              return `
-                <div class="bar-item-row">
-                  <div class="bar-item-info">
-                    <span class="bar-item-icon" style="background:${mod.bg};color:${mod.color};">${TB.icon(mod.icon, 16)}</span>
-                    <div>
-                      <div class="bar-item-name">${esc(mod.name)}</div>
-                      <div class="bar-item-sub">底栏标签：${esc(mod.shortName || mod.name)}</div>
-                    </div>
-                  </div>
-                  <div class="bar-item-actions">
-                    <button class="icon-btn bar-mini-btn" type="button" data-bar-up="${esc(id)}" ${idx === 0 ? 'disabled' : ''} title="左移">←</button>
-                    <button class="icon-btn bar-mini-btn" type="button" data-bar-down="${esc(id)}" ${idx === pinnedIds.length - 1 ? 'disabled' : ''} title="右移">→</button>
-                    <button class="btn btn-sm btn-danger" type="button" data-bar-remove="${esc(id)}">移除</button>
-                  </div>
-                </div>
-              `;
-            }).join('');
-
-        const unpinned = TB.Registry.filter((m) => !pinnedIds.includes(m.id));
-        const unpinnedHtml = unpinned.length === 0
-          ? '<div style="font-size:12px;color:var(--text-faint);padding:6px 0;">全部程序都已加入底栏。</div>'
-          : unpinned.map((mod) => `
-              <div class="bar-item-row">
-                <div class="bar-item-info">
-                  <span class="bar-item-icon" style="background:${mod.bg};color:${mod.color};">${TB.icon(mod.icon, 16)}</span>
-                  <div>
-                    <div class="bar-item-name">${esc(mod.name)}</div>
-                    <div class="bar-item-sub">${esc(mod.desc)}</div>
-                  </div>
-                </div>
-                <button class="btn btn-sm btn-soft" type="button" data-bar-add="${esc(mod.id)}" ${pinnedIds.length >= maxSlots ? 'disabled' : ''}>添加</button>
-              </div>
-            `).join('');
-
-        this.openModal(`
-          <div class="modal-head">
-            <span class="modal-title">自定义底栏程序</span>
-            <button class="icon-btn" type="button" data-close-modal>✕</button>
-          </div>
-          <div style="font-size:12px;color:var(--text-faint);margin-bottom:12px;">
-            左侧「工具箱」与右侧「设置」固定保留，中间可自由放入 <strong>0～${maxSlots} 个</strong>常用程序。
-          </div>
-          <div class="bar-section-label">已固定在底栏（${pinnedIds.length}/${maxSlots}）</div>
-          ${pinnedHtml}
-          <div class="bar-section-label" style="margin-top:14px;">可添加的程序</div>
-          ${unpinnedHtml}
-          <div class="modal-footer">
-            <button class="btn btn-primary" type="button" data-close-modal>完成</button>
-          </div>
-        `);
-
-        const sheet = document.getElementById('modalSheet');
-        sheet.querySelectorAll('[data-bar-remove]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const id = btn.getAttribute('data-bar-remove');
-            this.state.settings.pinnedTabs = this.getPinnedIds().filter((x) => x !== id);
-            this.saveAndRefresh();
-            renderSheet();
-          });
-        });
-        sheet.querySelectorAll('[data-bar-add]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const id = btn.getAttribute('data-bar-add');
-            const next = this.getPinnedIds();
-            if (next.length >= maxSlots) {
-              this.toast(`中间最多固定 ${maxSlots} 个程序，先移除一个吧`);
+        btn.addEventListener('click', () => {
+          const act = btn.getAttribute('data-action');
+          if (act === 'ledgerSettings') {
+            if (TB.Modules.settings && TB.Modules.settings.openLedgerSettings) {
+              TB.Modules.settings.openLedgerSettings(this);
+            }
+            return;
+          }
+          if (act === 'adskipSettings') {
+            if (TB.Modules.adskip && TB.Modules.adskip.openSettings) {
+              TB.Modules.adskip.openSettings(this);
+            }
+            return;
+          }
+          if (act === 'quotaSettings') {
+            if (TB.Modules.quota && TB.Modules.quota.openSettings) {
+              TB.Modules.quota.openSettings(this);
+            }
+            return;
+          }
+          if ((act === 'ledger' || act === 'assets') && TB.Modules.settings && TB.Modules.settings.closeLedgerSettings) {
+            if (TB.Modules.settings.isLedgerSettingsOpen()) {
+              TB.Modules.settings.closeLedgerSettings(this, false);
               return;
             }
-            next.push(id);
-            this.state.settings.pinnedTabs = next;
-            this.saveAndRefresh();
-            renderSheet();
-          });
-        });
-        sheet.querySelectorAll('[data-bar-up]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const id = btn.getAttribute('data-bar-up');
-            const next = this.getPinnedIds();
-            const i = next.indexOf(id);
-            if (i > 0) {
-              [next[i - 1], next[i]] = [next[i], next[i - 1]];
-              this.state.settings.pinnedTabs = next;
-              this.saveAndRefresh();
-              renderSheet();
+          }
+          if (act === 'adskip' && TB.Modules.adskip && TB.Modules.adskip.closeSettings) {
+            if (TB.Modules.adskip.isSettingsOpen()) {
+              TB.Modules.adskip.closeSettings(this, false);
+              return;
             }
-          });
-        });
-        sheet.querySelectorAll('[data-bar-down]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const id = btn.getAttribute('data-bar-down');
-            const next = this.getPinnedIds();
-            const i = next.indexOf(id);
-            if (i >= 0 && i < next.length - 1) {
-              [next[i], next[i + 1]] = [next[i + 1], next[i]];
-              this.state.settings.pinnedTabs = next;
-              this.saveAndRefresh();
-              renderSheet();
+          }
+          if (act === 'quota' && TB.Modules.quota && TB.Modules.quota.closeSettings) {
+            if (TB.Modules.quota.isSettingsOpen()) {
+              TB.Modules.quota.closeSettings(this, false);
+              return;
             }
-          });
+          }
+          this.navigate(act);
         });
-      };
-
-      renderSheet();
+      });
     },
 
     renderCurrent() {
@@ -306,12 +252,18 @@
     },
 
     saveAndRefresh(rerender = true, skipCloud = false) {
-      TB.Storage.save(this.state);
+      TB.Rules.refreshRefunds(this.state.transactions);
+      this.unsaved = TB.Storage.save(this.state) === false;
+      if (this.unsaved) {
+        this.toast('保存失败，改动仅在内存中。请先导出备份，勿刷新或退出。');
+        return false;
+      }
       this.updateBadges();
       if (rerender) this.renderCurrent();
       if (!skipCloud && TB.Cloud && typeof TB.Cloud.scheduleAutoBackup === 'function') {
         TB.Cloud.scheduleAutoBackup(this);
       }
+      return true;
     },
 
     _hideModalDom() {
@@ -436,10 +388,18 @@
       }
     },
 
+    // 仅保留本次会话的固定状态，不保存通知或页面内容。
+    recordStage(detail) {
+      this.recognitionEvents = [{ts: Date.now(), tag: '识别', detail}, ...this.recognitionEvents].slice(0, 30);
+      try { sessionStorage.setItem(diagKey, JSON.stringify(this.recognitionEvents)); } catch (_) {}
+    },
+
     handleIncomingNotification(payload) {
+      this.recordStage('已送达前端');
       // 1. 先拦截广告 / 积分 / 账单预告等非真实付款通知
       const ignoreRes = TB.Rules.shouldIgnoreNotification(payload.rawText, this.state);
       if (ignoreRes.ignored) {
+        this.recordStage(['扣款未完成','尚无实际扣款','交易未完成','退款未确认','缺少交易动作'].includes(ignoreRes.keyword) ? ignoreRes.keyword : '过滤规则拦截');
         this.appendSimLog(payload.rawText, `已自动忽略 · 命中词「${ignoreRes.keyword}」`, '#8A96A3');
         this.toast(`已过滤非付款通知（含「${ignoreRes.keyword}」）`);
         return;
@@ -447,29 +407,68 @@
 
       const parsed = TB.Rules.parseNotification(payload.rawText, payload.channelHint);
       if (!parsed) {
+        this.recordStage('金额或交易状态无法确认');
         this.toast('未识别出有效金额，试试包含“付款 28.50 元”等文字');
         this.appendSimLog(payload.rawText, '解析失败', '#D94B4B');
         return;
       }
 
-      const nowMs = Date.now();
+      const at = Number(payload.ts);
+      const nowMs = Number.isFinite(at) && at > 0 && at <= Date.now() + 60000 ? at : Date.now();
+      const when = new Date(nowMs);
+      const pad = TB.Storage.pad;
+      parsed.datetime = [when.getFullYear(), pad(when.getMonth()+1), pad(when.getDate())].join('-') +
+        ' ' + pad(when.getHours()) + ':' + pad(when.getMinutes());
+      const active = this.state.settings.activeLedgerId;
+      const ledgerId = active && active !== 'all' ? active : 'default';
+      parsed.ledgerId = ledgerId;
+      if (/^[0-9a-f-]{36}$/i.test(payload.checkoutId || '')) parsed.checkoutId = payload.checkoutId;
+      parsed.createdAt = nowMs;
+      if (TB.Rules.identityConflict(parsed, this.state.transactions)) {
+        parsed.needsReview = true;
+        parsed.confidence = Math.min(0.5, parsed.confidence);
+        parsed.confidenceLevel = 'low';
+        parsed.identityConflict = true;
+      }
+      const packet = TB.Rules.matchPacketReceipt(parsed, this.state.transactions);
+      if (packet) {
+        // 成功回执补全唯一的聊天页候选，保留原金额与待确认状态。
+        packet.social = parsed.social;
+        packet.confidence = parsed.confidence;
+        packet.confidenceLevel = parsed.confidenceLevel;
+        packet.needsReview = false;
+        packet.note = parsed.note || '红包回执已确认';
+        packet.shopItem = parsed.shopItem || '';
+        packet.flowRef = parsed.flowRef || packet.flowRef;
+        if (!TB.Rules.platformOnly(parsed.merchant)) {
+          packet.merchant = parsed.merchant;
+          packet.shopName = parsed.merchant;
+        }
+        this.recordStage('红包成功回执已补全候选');
+        this.saveAndRefresh();
+        return;
+      }
       const dupWindow = Number(this.state.settings.dedupWindowSec || 30);
       const dup = TB.Rules.isDuplicateRecent(
-        { type: parsed.type, amount: parsed.amount, merchant: parsed.merchant, channel: parsed.channel, createdAt: nowMs },
+        { ...parsed, ledgerId, createdAt: nowMs },
         this.state.transactions,
         dupWindow
       );
 
       const cls = TB.Rules.classify(parsed, this.state);
+      if (cls.reason === "同商品多次修正确认") this.recordStage("已按历史修正匹配");
+      if (parsed.needsReview) {
+        cls.reason = parsed.identityConflict ? '交易编号相同，金额或商户有冲突' :
+          parsed.merchantNeedsReview ? '请核实商户与交易信息' : '请核实金额与交易状态';
+      }
       const notifyEnabled = this.state.settings.notifyOnAutoRecord !== false;
       const genericMerchants = new Set(['微信支付', '支付宝支出', '银行卡支出', '未知商户', '微信红包', '支付宝红包', '微信转账', '支付宝转账']);
-      const mask = (t) => (TB.Cloud && TB.Cloud.maskSensitive ? TB.Cloud.maskSensitive(t) : String(t || '').slice(0, 260));
       const devInfo = TB.Bridge.getDeviceProfile ? TB.Bridge.getDeviceProfile() : {};
       const makeTrace = (stepName) => ({
-        rawText: mask(payload.rawText),
+        rawText: '',
         channelHint: payload.channelHint || '',
         shellVersion: devInfo.shellVersion || (TB.Bridge.isAndroidShell() ? 'unknown' : 'web'),
-        moduleVersion: (this.state && this.state.moduleVersion) || '2.7.0',
+        moduleVersion: (this.state && this.state.moduleVersion) || TB.MODULE_VERSION,
         initial: {
           type: parsed.type,
           amount: parsed.amount,
@@ -490,10 +489,10 @@
         events: [{
           at: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           step: stepName,
-          detail: mask(`${parsed.channel} | rule=${parsed.ruleId || 'generic'} | conf=${parsed.confidence || 0} | ${parsed.merchant} ¥${parsed.amount.toFixed(2)} | ${cls.reason || ''}`)
+          detail: parsed.needsReview ? '需核实' : '已解析'
         }]
       });
-      const pushTrace = (txObj, stepName, detailStr) => {
+      const pushTrace = (txObj, stepName) => {
         if (!txObj.debugTrace) {
           txObj.debugTrace = { rawText: '', channelHint: txObj.channel || '', events: [] };
         }
@@ -501,7 +500,7 @@
         txObj.debugTrace.events.push({
           at: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           step: stepName,
-          detail: mask(detailStr)
+          detail: '已处理'
         });
         if (txObj.debugTrace.events.length > 12) {
           txObj.debugTrace.events = txObj.debugTrace.events.slice(-12);
@@ -509,16 +508,43 @@
       };
 
       if (dup) {
+        const strong = !dup.reconciliationAmbiguous && TB.Rules.evidence(dup, parsed) === 'same';
+        this.recordStage(strong ? '相同交易编号' : '疑似重复，等待核对');
         // 智能补全合并：同金额跨渠道（如微信+银行短信）或模糊名 -> 保留最完整的商户、备注、花呗/白条负债、分期与利息！
         const dupHasNoNote = !dup.note || dup.note === '待确认分类';
-        const canUpgradeMerchant = genericMerchants.has(dup.merchant) && !genericMerchants.has(parsed.merchant);
+        const canUpgradeMerchant = TB.Rules.partyRank(parsed) > TB.Rules.partyRank(dup);
         const canUpgradeNote = Boolean(parsed.note) && dupHasNoNote;
         const canUpgradeCredit = Boolean(parsed.creditAccount && !dup.creditAccount)
           || Boolean(parsed.installments >= 2 && !dup.installments)
           || Boolean(parsed.feeTotal !== null && (dup.feeTotal === null || dup.feeTotal === undefined));
-        if (canUpgradeMerchant || canUpgradeNote || canUpgradeCredit) {
-          if (canUpgradeMerchant) dup.merchant = parsed.merchant;
-          if (parsed.note) dup.note = parsed.note;
+        const crossChannel = dup.channel !== parsed.channel;
+        const keepWallet = crossChannel && TB.Rules.bankChannel(dup.channel) && !TB.Rules.bankChannel(parsed.channel);
+        const seenChannels = [...new Set([...(dup.paymentSources || [dup.channel]), parsed.channel])];
+        const firstCrossChannel = !dup.paymentSources || seenChannels.length > dup.paymentSources.length;
+        if (strong && dup.type === 'expense' && dup.source === 'auto' && !dup.userReviewed &&
+            !dup.needsReview && !parsed.needsReview &&
+            (canUpgradeMerchant || canUpgradeNote || canUpgradeCredit || (crossChannel && firstCrossChannel))) {
+          if (crossChannel) dup.paymentSources = seenChannels;
+          if (parsed.platform) dup.platform ||= parsed.platform;
+          if (parsed.bankSuffix) dup.bankSuffix ||= parsed.bankSuffix;
+          if (keepWallet) {
+            dup.channel = parsed.channel;
+            dup.flowRef = parsed.flowRef;
+            dup.orderRef = parsed.orderRef || dup.orderRef;
+          } else if (!crossChannel && !dup.flowRef && parsed.flowRef) {
+            dup.flowRef = parsed.flowRef;
+          }
+          if (parsed.merchantOrderRef) dup.merchantOrderRef ||= parsed.merchantOrderRef;
+          if (parsed.checkoutId) dup.checkoutId ||= parsed.checkoutId;
+          if (canUpgradeMerchant) {
+            dup.merchant = parsed.merchant;
+            dup.shopName = parsed.merchant;
+            dup.merchantFromPackage = parsed.merchantFromPackage;
+          }
+          if (canUpgradeNote) {
+            dup.note = parsed.note;
+            dup.shopItem = parsed.shopItem;
+          }
           else if (canUpgradeMerchant && !cls.matched) dup.note = cls.reason;
           if (parsed.creditAccount && !dup.creditAccount) dup.creditAccount = parsed.creditAccount;
           if (parsed.installments >= 2 && !dup.installments) dup.installments = parsed.installments;
@@ -527,15 +553,14 @@
             dup.feeTotal = parsed.feeTotal;
             dup.isInterestFree = Boolean(parsed.isInterestFree);
           }
-          const reCls = TB.Rules.classify(
-            { type: dup.type, merchant: dup.merchant, rawText: `${dup.merchant} ${dup.note || ''}` },
-            this.state
-          );
-          if (reCls.matched || canUpgradeMerchant) dup.category = reCls.category;
-          if (this.state.settings.silentAutoRecord && reCls.matched) {
-            dup.status = 'confirmed';
+          dup.confidence = Math.max(Number(dup.confidence || 0), parsed.confidence);
+          dup.confidenceLevel = dup.confidence >= 0.8 ? 'high' : dup.confidence >= 0.58 ? 'medium' : 'low';
+          const reCls = TB.Rules.classify({ ...dup, rawText: `${dup.merchant} ${dup.note || ''}` }, this.state);
+          if (dup.status === 'pending') {
+            if (reCls.matched || canUpgradeMerchant) dup.category = reCls.category;
+            if (this.state.settings.silentAutoRecord && reCls.matched && TB.Rules.autoRecordAllowed(dup)) dup.status = 'confirmed';
           }
-          pushTrace(dup, '智能补全合并', `新输入: ${payload.rawText} -> ${dup.merchant} / ${dup.note || ''}`);
+          pushTrace(dup, '智能补全合并');
           this.saveAndRefresh();
           const mergedCat = TB.Storage.getExpenseCategory(dup.category);
           const displayLabel = dup.note && dup.note !== '待确认分类' ? `${dup.merchant} · ${dup.note}` : dup.merchant;
@@ -550,9 +575,8 @@
           return;
         }
 
-        const dupAction = this.state.settings.dupAction || 'confirm';
-        if (dupAction === 'skip') {
-          this.appendSimLog(payload.rawText, `已防重跳过 · ${dupWindow}秒内已有同额记录`, '#64748B');
+        if (strong && dup.source === 'auto') {
+          this.appendSimLog(payload.rawText, `已防重跳过 · 交易编号一致`, '#64748B');
           this.toast(`已跳过重复通知：${parsed.merchant} ¥${parsed.amount.toFixed(2)}`);
           return;
         }
@@ -562,12 +586,14 @@
           type: parsed.type,
           amount: parsed.amount,
           merchant: parsed.merchant,
-          note: `疑似重复（${dupWindow}秒内已有同额记录）`,
+          note: strong ? '疑似重复（订单号相同）' : `疑似重复（${dupWindow}秒内已有同额记录）`,
           category: cls.category,
           channel: parsed.channel,
           source: 'auto',
           status: 'pending',
-          possibleDup: true,
+          possibleDup: true, checkoutId: parsed.checkoutId, orderRef: parsed.orderRef, merchantOrderRef: parsed.merchantOrderRef,
+          flowRef: parsed.flowRef, partial: parsed.partial, social: parsed.social,
+          ledgerId,
           datetime: parsed.datetime,
           createdAt: nowMs,
           linkedAssetId: null
@@ -596,12 +622,16 @@
         return;
       }
 
-      const burstSec = Number(this.state.settings.autoMergeBurstSec != null ? this.state.settings.autoMergeBurstSec : 5);
-      // 同渠道 ≤ 5 秒连续两笔【不同金额】真实扣款（典型场景：淘宝闪购买券 + 运费同时扣款），无损自动合二为一！
-      if (burstSec > 0 && parsed.type === 'expense' && !parsed.isRepayment) {
+      const burstSec = Number(this.state.settings.autoMergeBurstSec || 0);
+      // 不用事件到达时间单独判断，离线补发也会在同一秒到达。
+      if (burstSec > 0 && parsed.type === 'expense' && parsed.orderRef && TB.Rules.autoRecordAllowed(parsed) &&
+          !genericMerchants.has(parsed.merchant) && !parsed.isRepayment && cls.matched && this.state.settings.silentAutoRecord) {
         const burstTarget = this.state.transactions.find((t) => {
-          if (t.type !== 'expense' || t.possibleDup || t.isRepayment) return false;
-          if (t.channel !== parsed.channel) return false;
+          if (t.type !== 'expense' || t.possibleDup || t.isRepayment || t.userReviewed) return false;
+          if (t.creditAccount || parsed.creditAccount || t.linkedAssetId) return false;
+          if (t.channel !== parsed.channel || t.source !== 'auto' || t.status !== 'confirmed') return false;
+          if ((t.ledgerId || 'default') !== ledgerId || t.merchant !== parsed.merchant) return false;
+          if (t.orderRef !== parsed.orderRef || t.needsReview || t.refunded || t.mergedParts || !!t.splitFee === parsed.splitFee) return false;
           if (Math.abs(Number(t.amount || 0) - parsed.amount) <= 0.001) return false;
           const ts = Number(t.createdAt || 0);
           return ts > 0 && Math.abs(nowMs - ts) <= burstSec * 1000;
@@ -611,6 +641,7 @@
           const partA = Array.isArray(burstTarget.mergedParts) && burstTarget.mergedParts.length > 0
             ? burstTarget.mergedParts
             : [{
+                ledgerId, orderRef: burstTarget.orderRef, splitFee: burstTarget.splitFee,
                 id: burstTarget.id,
                 type: burstTarget.type,
                 amount: Number(burstTarget.amount),
@@ -624,6 +655,7 @@
                 createdAt: burstTarget.createdAt
               }];
           const partB = {
+            ledgerId, orderRef: parsed.orderRef, splitFee: parsed.splitFee,
             id: TB.Storage.uid('tx'),
             type: parsed.type,
             amount: parsed.amount,
@@ -657,7 +689,7 @@
           burstTarget.mergedParts = allParts;
           burstTarget.createdAt = nowMs;
           if (!burstTarget.creditAccount && parsed.creditAccount) burstTarget.creditAccount = parsed.creditAccount;
-          pushTrace(burstTarget, '同秒连扣合并', `+ ${parsed.merchant} ¥${parsed.amount.toFixed(2)} (raw: ${payload.rawText}) -> 合计 ¥${sumAmt.toFixed(2)}`);
+          pushTrace(burstTarget, '同秒连扣合并');
           this.saveAndRefresh();
           TB.Bridge.vibrate(25);
           const mergedCat = TB.Storage.getExpenseCategory(burstTarget.category);
@@ -683,8 +715,18 @@
         }
       }
 
-      const shouldConfirmSilently = this.state.settings.silentAutoRecord && cls.matched;
+      const shouldConfirmSilently = this.state.settings.silentAutoRecord && cls.matched && TB.Rules.autoRecordAllowed(parsed);
       const newTx = {
+        flowRef: parsed.flowRef, partial: parsed.partial,
+        needsReview: parsed.needsReview,
+        merchantFromPackage: parsed.merchantFromPackage,
+        platform: parsed.platform,
+        bankSuffix: parsed.bankSuffix,
+        checkoutId: parsed.checkoutId,
+        merchantOrderRef: parsed.merchantOrderRef,
+        social: parsed.social,
+        orderRef: parsed.orderRef,
+        splitFee: parsed.splitFee,
         id: TB.Storage.uid('tx'),
         type: parsed.type,
         amount: parsed.amount,
@@ -708,15 +750,21 @@
         status: shouldConfirmSilently ? 'confirmed' : 'pending',
         datetime: parsed.datetime,
         createdAt: nowMs,
-        ledgerId: (this.state.settings.activeLedgerId && this.state.settings.activeLedgerId !== 'all')
-          ? this.state.settings.activeLedgerId
-          : 'default',
+        ledgerId,
         linkedAssetId: null,
         debugTrace: makeTrace(shouldConfirmSilently ? '静默入账' : '待确认入账')
       };
 
+      const original = TB.Rules.linkRefund(newTx, this.state.transactions);
+      if (newTx.type === 'refund' && !original) this.recordStage(newTx.needsReview ? '退款待核实' : '未关联原单或等待确认');
+      if (newTx.needsReview && shouldConfirmSilently) newTx.debugTrace.events[0].step = '待确认入账';
+      if (original) pushTrace(newTx, '退款自动关联');
       this.state.transactions.unshift(newTx);
-      this.saveAndRefresh();
+      if (this.saveAndRefresh() === false) {
+        this.recordStage('本地保存失败');
+        return;
+      }
+      this.recordStage(original ? '退款已关联' : newTx.status === 'pending' ? '已放入待确认' : '已保存');
       TB.Bridge.vibrate(20);
 
       // 双引擎兜底：仅当开启 AI、允许自动兜底、且本地识别置信度低 (< 0.65) 时异步调用纯文本 AI 精修
@@ -725,18 +773,20 @@
         && TB.AiParser.isConfigured(this.state.settings)
         && this.state.settings.aiAutoFallback !== false
         && Number(newTx.confidence || 0) < 0.65
-        && !newTx.isRepayment
+        && !newTx.needsReview
+        && !newTx.isRepayment && !newTx.social && newTx.type !== 'refund' && !cls.matched
       ) {
         const snapshotRaw = payload.rawText;
         TB.AiParser.parseText(snapshotRaw, this.state, { channel: parsed.channel, amount: parsed.amount })
           .then((aiRes) => {
-            if (!aiRes || (!aiRes.shopName && !aiRes.shopItem)) return;
+            if (!aiRes || (!aiRes.shopName && !aiRes.shopItem) || newTx.userReviewed ||
+                newTx.status !== 'pending' || !this.state.transactions.includes(newTx)) return;
             if (aiRes.confidence <= Number(newTx.confidence || 0)) return;
-            if (aiRes.shopName) {
+            if (aiRes.shopName && TB.Rules.partyRank(newTx) < 2 && !TB.Rules.merchantIdentity(aiRes.shopName).isPackage) {
               newTx.shopName = aiRes.shopName;
               newTx.merchant = aiRes.shopName;
             }
-            if (aiRes.shopItem) {
+            if (aiRes.shopItem && !newTx.shopItem) {
               newTx.shopItem = aiRes.shopItem;
               newTx.note = aiRes.shopItem;
             }
@@ -750,7 +800,7 @@
             newTx.confidence = aiRes.confidence;
             newTx.confidenceLevel = aiRes.confidenceLevel;
             newTx.aiEnhanced = true;
-            pushTrace(newTx, 'AI文本兜底', `${newTx.shopName || ''} · ${newTx.shopItem || ''} (conf=${aiRes.confidence})`);
+            pushTrace(newTx, 'AI文本兜底');
             this.saveAndRefresh();
             this.toast(`AI 已精修：${newTx.merchant}${newTx.note ? ` · ${newTx.note}` : ''}`);
           })
@@ -766,21 +816,21 @@
       // 在系统顶部弹轻量横幅，用户还在滴滴/微信/支付宝里也能确认已记上
       if (notifyEnabled) {
         const prefix = newTx.type === 'income' ? '+' : newTx.type === 'refund' ? '退款 +' : '';
-        const titleStr = shouldConfirmSilently
+        const titleStr = newTx.status === 'confirmed'
           ? `已自动记账 · ${prefix}¥${newTx.amount.toFixed(2)}`
           : `待确认记账 · ${prefix}¥${newTx.amount.toFixed(2)}`;
-        const bodyStr = shouldConfirmSilently
+        const bodyStr = newTx.status === 'confirmed'
           ? `${txDisplayName}（${cat.name}）`
-          : `${txDisplayName} · 点此确认分类`;
+          : `${txDisplayName} · 点此核实账单`;
         TB.Bridge.showBookedNotification(titleStr, bodyStr);
       }
 
-      if (shouldConfirmSilently) {
+      if (newTx.status === 'confirmed') {
         this.appendSimLog(payload.rawText, `静默入账 · ${txDisplayName} ¥${newTx.amount.toFixed(2)}（${cat.name}）`, '#0F9D7A');
         if (isBigExpense) {
           this.toast(
-            `已自动记下 ¥${newTx.amount.toFixed(2)}（${txDisplayName}），要纳入归物本算日均成本吗？`,
-            '纳入归物本',
+            `已自动记下 ¥${newTx.amount.toFixed(2)}（${txDisplayName}），要纳入惜物算日均成本吗？`,
+            '纳入惜物',
             () => TB.Modules.assets.openAssetModalFromTx(this, newTx)
           );
         } else {
@@ -790,7 +840,7 @@
         this.appendSimLog(payload.rawText, `已进入待确认 · ${txDisplayName} ¥${newTx.amount.toFixed(2)}（${cls.reason}）`, '#D98218');
         this.toast(
           `待确认：${txDisplayName} ¥${newTx.amount.toFixed(2)}`,
-          isBigExpense ? '纳入归物本' : '去确认',
+          isBigExpense ? '纳入惜物' : '去确认',
           () => {
             if (isBigExpense) {
               TB.Modules.assets.openAssetModalFromTx(this, newTx);
@@ -806,40 +856,61 @@
     handleEnrichTransaction(payload) {
       const amt = Number(payload && payload.amount);
       if (!Number.isFinite(amt) || amt <= 0) return;
-      const inMerchant = String(payload.merchant || '').trim();
+      const incoming = TB.Rules.merchantIdentity(payload.merchant);
+      const inMerchant = incoming.unknown ? '' : incoming.name;
       const inNote = String(payload.note || '').trim();
       const inCreditMeta = String(payload.creditMeta || '').trim();
       const source = String(payload.source || '');
-      if (!inMerchant && !inNote && !inCreditMeta) return;
+      // 历史凭证回调带的是打开时间。同名同价也不足以确定原账单。
+      if (source === 'stale_voucher') {
+        this.recordStage('历史凭证缺少交易编号，未自动补全');
+        return;
+      }
+      if (!inMerchant && !inNote && !inCreditMeta && !(incoming.unknown && payload.fallbackCreate)) return;
       const metaParsed = inCreditMeta ? TB.Rules.parseNotification(`已支付 ¥${amt.toFixed(2)}${inCreditMeta}`, payload.channel || '') : null;
 
       const channel = payload.channel || '';
       const nowMs = Date.now();
+      const payloadTime = Number(payload.ts);
+      const seenAt = payloadTime > 0 && payloadTime <= nowMs + 60000 ? payloadTime : nowMs;
       const maxAgeMs = 21 * 86400000;
       const vagueNames = new Set(['微信支付', '支付宝支出', '未知商户', '拼多多平台商户', '淘宝平台商户', '京东平台商户']);
       const placeholderNotes = new Set(['', '待确认分类', '先用后付', '自动扣款', '免密扣款']);
       const isPlaceholderNote = (n) => placeholderNotes.has(String(n || '').trim());
 
       const candidates = this.state.transactions.filter((t) => {
-        if (t.type !== 'expense' || t.possibleDup) return false;
+        const active = this.state.settings.activeLedgerId;
+        if ((t.ledgerId || 'default') !== (active && active !== 'all' ? active : 'default')) return false;
+        if (t.type !== 'expense' || t.possibleDup || t.source !== 'auto' || t.needsReview || t.social || t.userReviewed) return false;
         if (Math.abs(Number(t.amount || 0) - amt) > 0.005) return false;
         if (channel && t.channel && t.channel !== channel) return false;
         const ts = Number(t.createdAt || new Date(String(t.datetime || '').replace(' ', 'T')).getTime() || 0);
-        if (ts > 0 && (nowMs - ts) > maxAgeMs) return false;
+        if (!(ts > 0) || Math.abs(seenAt - ts) > maxAgeMs) return false;
         const curM = String(t.merchant || '').trim();
-        const isVagueMerchant = vagueNames.has(curM);
+        const isVagueMerchant = vagueNames.has(curM) ||
+          (t.status === 'pending' && (t.merchantFromPackage || TB.Rules.merchantIdentity(curM).isPackage));
         // 安全保护：来自电商订单屏的“事后回填”只补全仍为模糊名或同一平台的账单，绝不误覆盖无关商户（如瑞幸/大米先生）
-        if (source === 'order_screen' && !isVagueMerchant && curM !== inMerchant) return false;
-        const lacksNote = isPlaceholderNote(t.note);
-        const missingCredit = Boolean(metaParsed && ((metaParsed.creditAccount && !t.creditAccount) || (metaParsed.installments >= 2 && !t.installments) || (metaParsed.feeTotal !== null && (t.feeTotal === null || t.feeTotal === undefined))));
-        return isVagueMerchant || lacksNote || missingCredit;
+        if (inMerchant && !isVagueMerchant && curM !== inMerchant && !vagueNames.has(inMerchant)) return false;
+        const sameMerchant = inMerchant && curM === inMerchant && !vagueNames.has(curM);
+        if (sameMerchant) return true;
+        if (source === 'order_screen' && inMerchant && t.platform === inMerchant && Math.abs(seenAt - ts) <= 120000) return true;
+        // 缺商户的候选只在接近支付的时段回填。历史页打开的时间不等于支付时间。
+        return Boolean(channel) && Math.abs(seenAt - ts) <= 120000;
       });
       if (candidates.length === 0) {
         // 分享/选图手动识别时，若没有可补全的历史同额账单，则自动新建一笔（防重不丢单）
         if (payload.fallbackCreate) {
-          const ch = channel === 'alipay' ? 'alipay' : 'wechat';
-          const chName = ch === 'alipay' ? '支付宝' : '微信支付';
-          const mName = inMerchant || chName;
+          // 手动补录同一张凭证时，不重复生成已完整的记录。
+          const active = this.state.settings.activeLedgerId;
+          const ledger = active && active !== 'all' ? active : 'default';
+          if (inMerchant && this.state.transactions.some(t =>
+            (t.ledgerId || 'default') === ledger && t.type === 'expense' &&
+            t.merchant === inMerchant && (!channel || channel === t.channel) &&
+            Math.abs(Number(t.amount) - amt) < 0.005 && inNote && inNote === t.note &&
+            nowMs - Number(t.createdAt || 0) <= 30000)) return;
+          const ch = ['alipay', 'wechat', 'jd', 'unionpay', 'bank', 'ecny'].includes(channel) ? channel : 'wechat';
+          const chName = {alipay:'支付宝', wechat:'微信支付', jd:'京东金融', unionpay:'云闪付', bank:'银行', ecny:'数字人民币'}[ch];
+          const mName = incoming.unknown ? String(payload.merchant).trim() : (inMerchant || chName);
           const raw = inNote
             ? `${chName}：已支付 ¥${amt.toFixed(2)}，商户：${mName}，商品：${inNote}`
             : `${chName}：已支付 ¥${amt.toFixed(2)}，商户：${mName}`;
@@ -848,24 +919,23 @@
         return;
       }
 
-      // 优先补全商户名仍为“微信支付/支付宝支出”的最近一笔
-      candidates.sort((a, b) => {
-        const aVague = vagueNames.has(String(a.merchant || '').trim()) ? 1 : 0;
-        const bVague = vagueNames.has(String(b.merchant || '').trim()) ? 1 : 0;
-        if (aVague !== bVague) return bVague - aVague;
-        return String(b.datetime || '').localeCompare(String(a.datetime || ''));
-      });
-
+      // 同金额有多个候选时，不以最近一次代替订单身份。
+      if (candidates.length !== 1) { this.recordStage('同额多笔，未自动补全'); return; }
       const target = candidates[0];
       let changed = false;
-      if (inMerchant && vagueNames.has(String(target.merchant || '').trim()) && target.merchant !== inMerchant) {
+      const currentIsPackage = target.status === 'pending' &&
+        (target.merchantFromPackage || TB.Rules.merchantIdentity(target.merchant).isPackage);
+      if (inMerchant && !(currentIsPackage && TB.Rules.platformOnly(inMerchant)) && (vagueNames.has(String(target.merchant || '').trim()) || currentIsPackage) && target.merchant !== inMerchant) {
         target.merchant = inMerchant;
+        target.shopName = inMerchant;
+        target.merchantFromPackage = incoming.isPackage;
         changed = true;
       }
       if (inNote && isPlaceholderNote(target.note) && target.note !== inNote) {
         // 避免用 “先用后付” 覆盖掉已经存在的更具体备注
         if (!placeholderNotes.has(inNote) || !String(target.note || '').trim() || target.note === '待确认分类') {
           target.note = inNote;
+          target.shopItem = inNote;
           changed = true;
         }
       }
@@ -882,12 +952,12 @@
       if (!changed) return;
 
       const reCls = TB.Rules.classify(
-        { type: target.type, merchant: target.merchant, rawText: `${target.merchant} ${target.note || ''}` },
+        { ...target, rawText: `${target.merchant} ${target.note || ''}` },
         this.state
       );
-      if (reCls.matched) {
+      if (target.status === 'pending' && reCls.matched && !incoming.unknown && !TB.Rules.merchantIdentity(target.merchant).isPackage && target.merchant !== '未知商户') {
         target.category = reCls.category;
-        if (this.state.settings.silentAutoRecord && target.status === 'pending') {
+        if (this.state.settings.silentAutoRecord && !currentIsPackage && TB.Rules.autoRecordAllowed(target)) {
           target.status = 'confirmed';
         }
       }
@@ -896,7 +966,7 @@
       target.debugTrace.events.push({
         at: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
         step: `回填(${source || 'enrich'})`,
-        detail: (TB.Cloud && TB.Cloud.maskSensitive ? TB.Cloud.maskSensitive : String)(`merchant=${inMerchant} note=${inNote} meta=${inCreditMeta}`)
+        detail: '已补全交易信息'
       });
       this.saveAndRefresh();
       const label = target.note && target.note !== '待确认分类' ? `${target.merchant} · ${target.note}` : target.merchant;
@@ -957,6 +1027,7 @@
   }
 
   function init() {
+    void TB.Rules.refreshMerchantNames();
     app.applyTheme();
     if (window.matchMedia) {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -998,6 +1069,15 @@
         app.closeModal(true);
         return;
       }
+      if (TB.Modules.adskip && TB.Modules.adskip.handleBack && TB.Modules.adskip.handleBack(app)) {
+        return;
+      }
+      if (TB.Modules.quota && TB.Modules.quota.handleBack && TB.Modules.quota.handleBack(app)) {
+        return;
+      }
+      if (TB.Modules.settings && TB.Modules.settings.handleBack && TB.Modules.settings.handleBack(app)) {
+        return;
+      }
       const nextRoute = e.state && e.state.ptRoute;
       if (nextRoute) {
         app.navigate(nextRoute, { fromPop: true });
@@ -1036,6 +1116,14 @@
     }
     app.renderCurrent();
 
+    if (TB.Storage.hasReadError()) app.toast('读取本地账本失败，已阻止覆盖原数据。请检查存储或恢复有效备份。');
+    try {
+      const next = sessionStorage.getItem('ptExpectedVersion');
+      if (next) {
+        sessionStorage.removeItem('ptExpectedVersion');
+        app.toast(next === TB.MODULE_VERSION ? '前端已更新至 v' + next : '未加载目标版本，当前前端 v' + TB.MODULE_VERSION);
+      }
+    } catch (_) {}
     // 仅在 http(s) localhost 或 HTTPS 站点下注册 Service Worker，避免双击 file:// 时报错
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
