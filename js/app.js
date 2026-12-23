@@ -70,19 +70,64 @@
       .replace(/'/g, '&#39;');
   }
 
-  const diagKey = 'ptRecognitionSession1';
+  // 独立于账本和云备份。只存固定判断、随机编号和结构化统计。
+  const diagKey = 'ptRecognitionJournal3';
+  function activeExtra() { return Number(TB.Bridge.diagnosisUntil?.() || 0) > Date.now(); }
   function readRecognitionEvents() {
     try {
-      const list = JSON.parse(sessionStorage.getItem(diagKey) || '[]');
-      return Array.isArray(list) ? list.filter(e => e && e.tag === '识别' && typeof e.detail === 'string' && Number.isFinite(e.ts)).slice(0, 30) : [];
+      const rows = JSON.parse(localStorage.getItem(diagKey) || '[]');
+      return Array.isArray(rows) ? rows.filter(x=>x && x.tag==='识别' && Number.isFinite(x.ts) && typeof x.detail==='string') : [];
     } catch (_) { return []; }
   }
-
   const app = {
     recognitionEvents: readRecognitionEvents(),
+    traceGeneration:0,
     clearRecognitionEvents() {
+      this.traceGeneration++;
       this.recognitionEvents = [];
-      try { sessionStorage.removeItem(diagKey); } catch (_) {}
+      this.traceWarning = '';
+      try { localStorage.removeItem(diagKey); sessionStorage.removeItem('ptRecognitionSession1'); } catch (_) {}
+    },
+    pruneTrace(extra=activeExtra()) {
+      const now=Date.now();
+      this.recognitionEvents=this.recognitionEvents.filter(e => (!e.extra || extra) &&
+        now>=e.ts && now-e.ts < (e.extra?14:7)*86400000);
+      if(this.recognitionEvents.length>1600) {
+        const groups=new Map();
+        for(const row of this.recognitionEvents) {
+          if(!groups.has(row.trace)) groups.set(row.trace,[]);
+          groups.get(row.trace).push(row);
+        }
+        const keep=new Set(); let size=0;
+        const ordered=[...groups.values()];
+        const critical=g=>g.some(r=>/失败|异常|冲突|未命中|无法|重试/.test(r.detail));
+        for(const g of [...ordered.slice(0,40),...ordered.slice(40).sort((a,b)=>Number(critical(b))-Number(critical(a)))]) {
+          if(size+g.length<=1500){keep.add(g[0].trace);size+=g.length;}
+        }
+        this.recognitionEvents=this.recognitionEvents.filter(r=>keep.has(r.trace));
+        this.traceWarning='已达容量，部分旧档案被淘汰';
+      }
+      try { localStorage.setItem(diagKey,JSON.stringify(this.recognitionEvents)); }
+      catch (_) {
+        // 空间不足时优先裁剪保留近期诊断，避免无条件清空后每笔事件重复写入失败。
+        let persisted = false;
+        for (const cap of [300, 100]) {
+          if (this.recognitionEvents.length > cap) {
+            this.recognitionEvents = this.recognitionEvents.slice(0, cap);
+            try {
+              localStorage.setItem(diagKey, JSON.stringify(this.recognitionEvents));
+              persisted = true;
+              this.traceWarning = '诊断空间紧张，已裁剪保留近期记录';
+              break;
+            } catch (_) {}
+          }
+        }
+        if (!persisted) {
+          this.recognitionEvents = this.recognitionEvents.slice(0, 300);
+          this.traceWarning = '诊断空间不足，仅在内存中保留近期记录';
+          try { localStorage.removeItem(diagKey); } catch (_) {}
+        }
+      }
     },
     state: TB.Storage.load(),
     route: 'home',
@@ -127,6 +172,9 @@
       }
       if (changed && route !== 'adskip' && TB.Modules.adskip && TB.Modules.adskip.resetSettings) {
         TB.Modules.adskip.resetSettings();
+      }
+      if (changed && route !== 'home' && TB.Modules.quota && TB.Modules.quota.stopHomeTicker) {
+        TB.Modules.quota.stopHomeTicker();
       }
       if (changed && route !== 'quota' && TB.Modules.quota) {
         if (TB.Modules.quota.onLeave) TB.Modules.quota.onLeave();
@@ -255,9 +303,11 @@
       TB.Rules.refreshRefunds(this.state.transactions);
       this.unsaved = TB.Storage.save(this.state) === false;
       if (this.unsaved) {
+        if(this.trace) this.recordStage('本地保存失败');
         this.toast('保存失败，改动仅在内存中。请先导出备份，勿刷新或退出。');
         return false;
       }
+      if (this.trace) this._savedInTrace = true;
       this.updateBadges();
       if (rerender) this.renderCurrent();
       if (!skipCloud && TB.Cloud && typeof TB.Cloud.scheduleAutoBackup === 'function') {
@@ -388,13 +438,25 @@
       }
     },
 
-    // 仅保留本次会话的固定状态，不保存通知或页面内容。
-    recordStage(detail) {
-      this.recognitionEvents = [{ts: Date.now(), tag: '识别', detail}, ...this.recognitionEvents].slice(0, 30);
-      try { sessionStorage.setItem(diagKey, JSON.stringify(this.recognitionEvents)); } catch (_) {}
+    recordStage(detail, ctx=this.trace, extra=false) {
+      const ts=Date.now();
+      this.recognitionEvents.unshift({ts,tag:'识别',detail,extra,trace:ctx?.trace||TB.Storage.uid('event'),origin:ctx?.origin||ts,tx:ctx?.tx});
+      if(!this.trace || ctx!==this.trace) this.pruneTrace();
     },
-
+    bindTrace(tx) {
+      if(!this.trace || !tx?.id) return;
+      this.trace.tx=tx.id;
+      for(const row of this.recognitionEvents) if(row.trace===this.trace.trace) row.tx=tx.id;
+    },
+    runTrace(payload,fn) {
+      if(this.trace) return fn();
+      this.trace={trace:TB.Storage.uid('event'),origin:Number(payload?.ts)||Date.now()};
+      try { return fn(); } finally { this.trace=null; this.pruneTrace(); }
+    },
     handleIncomingNotification(payload) {
+      return this.runTrace(payload,()=>this.processPayment(payload));
+    },
+    processPayment(payload) {
       this.recordStage('已送达前端');
       // 1. 先拦截广告 / 积分 / 账单预告等非真实付款通知
       const ignoreRes = TB.Rules.shouldIgnoreNotification(payload.rawText, this.state);
@@ -405,7 +467,12 @@
         return;
       }
 
-      const parsed = TB.Rules.parseNotification(payload.rawText, payload.channelHint);
+      const audit=[];
+      const parsed = TB.Rules.parseNotification(payload.rawText, payload.channelHint,audit);
+      const extra=activeExtra();
+      this.recordStage('金额候选 '+audit.length+' · 非实付排除 '+audit.filter(x=>!x.amount).length);
+      if(extra) for(const v of audit.slice(0,24)) this.recordStage('金额 · '+v.reason+(v.amount>0 && v.amount<100000?' ¥'+v.amount.toFixed(2):''),this.trace,true);
+      if(audit.length>24) this.recordStage('候选过多，明细仅保留前24项');
       if (!parsed) {
         this.recordStage('金额或交易状态无法确认');
         this.toast('未识别出有效金额，试试包含“付款 28.50 元”等文字');
@@ -413,6 +480,12 @@
         return;
       }
 
+      this.recordStage('接收字段 · 商户标签 '+/商户|收款方|收款人/.test(payload.rawText)+' · 商品标签 '+/商品/.test(payload.rawText));
+      if(parsed.channel==='bank'||parsed.bankName)this.recordStage('银行来源 · '+(parsed.bankName?'已识别':'缺少可靠行名')+' · '+(parsed.bankFallback?'缺商户，显示银行':'保留交易对方'));
+      this.recordStage('解析 · '+(parsed.type==='expense'?'支出':parsed.type==='refund'?'退款':'其他收支')+
+        ' · 商户'+(TB.Rules.platformOnly(parsed.merchant)?'缺失或仅平台':'已获取')+' · 商品'+(parsed.shopItem?'已获取':'未提取')+
+        ' · 流水号'+(parsed.flowRef?'有':'无')+' · 订单号'+(parsed.orderRef||parsed.merchantOrderRef?'有':'无')+
+        ' · 结账关联'+(payload.checkoutId?'有':'无')+' · 待核实'+!!parsed.needsReview);
       const at = Number(payload.ts);
       const nowMs = Number.isFinite(at) && at > 0 && at <= Date.now() + 60000 ? at : Date.now();
       const when = new Date(nowMs);
@@ -424,6 +497,7 @@
       parsed.ledgerId = ledgerId;
       if (/^[0-9a-f-]{36}$/i.test(payload.checkoutId || '')) parsed.checkoutId = payload.checkoutId;
       parsed.createdAt = nowMs;
+      if(payload.reviewShot) { parsed.needsReview=true; this.recordStage('截图补记，等待人工核对'); }
       if (TB.Rules.identityConflict(parsed, this.state.transactions)) {
         parsed.needsReview = true;
         parsed.confidence = Math.min(0.5, parsed.confidence);
@@ -432,6 +506,7 @@
       }
       const packet = TB.Rules.matchPacketReceipt(parsed, this.state.transactions);
       if (packet) {
+        this.bindTrace(packet);
         // 成功回执补全唯一的聊天页候选，保留原金额与待确认状态。
         packet.social = parsed.social;
         packet.confidence = parsed.confidence;
@@ -449,13 +524,26 @@
         return;
       }
       const dupWindow = Number(this.state.settings.dedupWindowSec || 30);
-      const dup = TB.Rules.isDuplicateRecent(
+      let dup = TB.Rules.isDuplicateRecent(
         { ...parsed, ledgerId, createdAt: nowMs },
         this.state.transactions,
         dupWindow
       );
 
+      // 银行扣款先到时，保留还款性质，银行卡记录只进入待核对，不删除。
+      if(dup && parsed.isRepayment && parsed.type==='ignore' && dup.type==='expense' && TB.Rules.bankChannel(dup.channel)
+          && !dup.userReviewed && !dup.needsReview && dup.source==='auto') {
+        dup.possibleDup=true;
+        dup.status='pending';
+        this.recordStage('同额银行扣款先到，转待核对',{trace:TB.Storage.uid('review'),origin:nowMs,tx:dup.id});
+        this.recordStage('还款匹配到同额银行扣款，银行侧待核对');
+        dup=null;
+      }
       const cls = TB.Rules.classify(parsed, this.state);
+      const lm=cls.learnMeta;
+      this.recordStage('分类 · '+(lm?'学习 '+lm.mode+' 样本 '+lm.total+' 状态 '+lm.status:
+        /商户记忆/.test(cls.reason)?'商户记忆':/规则命中/.test(cls.reason)?'规则命中':cls.matched?'内置匹配':'未自动匹配'));
+      if(!dup) this.recordStage('查重 · 无重复候选');
       if (cls.reason === "同商品多次修正确认") this.recordStage("已按历史修正匹配");
       if (parsed.needsReview) {
         cls.reason = parsed.identityConflict ? '交易编号相同，金额或商户有冲突' :
@@ -471,6 +559,7 @@
         moduleVersion: (this.state && this.state.moduleVersion) || TB.MODULE_VERSION,
         initial: {
           type: parsed.type,
+          bankName:parsed.bankName,
           amount: parsed.amount,
           merchant: parsed.merchant,
           shopName: parsed.shopName || parsed.merchant,
@@ -509,6 +598,7 @@
 
       if (dup) {
         const strong = !dup.reconciliationAmbiguous && TB.Rules.evidence(dup, parsed) === 'same';
+        if(strong) this.bindTrace(dup);
         this.recordStage(strong ? '相同交易编号' : '疑似重复，等待核对');
         // 智能补全合并：同金额跨渠道（如微信+银行短信）或模糊名 -> 保留最完整的商户、备注、花呗/白条负债、分期与利息！
         const dupHasNoNote = !dup.note || dup.note === '待确认分类';
@@ -523,9 +613,10 @@
         const firstCrossChannel = !dup.paymentSources || seenChannels.length > dup.paymentSources.length;
         if (strong && dup.type === 'expense' && dup.source === 'auto' && !dup.userReviewed &&
             !dup.needsReview && !parsed.needsReview &&
-            (canUpgradeMerchant || canUpgradeNote || canUpgradeCredit || (crossChannel && firstCrossChannel))) {
+            (canUpgradeMerchant || canUpgradeNote || canUpgradeCredit || (parsed.bankName && !dup.bankName) || (crossChannel && firstCrossChannel))) {
           if (crossChannel) dup.paymentSources = seenChannels;
           if (parsed.platform) dup.platform ||= parsed.platform;
+          if(parsed.bankName)dup.bankName ||= parsed.bankName;
           if (parsed.bankSuffix) dup.bankSuffix ||= parsed.bankSuffix;
           if (keepWallet) {
             dup.channel = parsed.channel;
@@ -537,6 +628,7 @@
           if (parsed.merchantOrderRef) dup.merchantOrderRef ||= parsed.merchantOrderRef;
           if (parsed.checkoutId) dup.checkoutId ||= parsed.checkoutId;
           if (canUpgradeMerchant) {
+            dup.bankFallback=!!parsed.bankFallback;
             dup.merchant = parsed.merchant;
             dup.shopName = parsed.merchant;
             dup.merchantFromPackage = parsed.merchantFromPackage;
@@ -560,6 +652,7 @@
             if (reCls.matched || canUpgradeMerchant) dup.category = reCls.category;
             if (this.state.settings.silentAutoRecord && reCls.matched && TB.Rules.autoRecordAllowed(dup)) dup.status = 'confirmed';
           }
+          this.recordStage('智能合并 · 商户替换 '+canUpgradeMerchant+' · 备注补全 '+canUpgradeNote);
           pushTrace(dup, '智能补全合并');
           this.saveAndRefresh();
           const mergedCat = TB.Storage.getExpenseCategory(dup.category);
@@ -586,11 +679,13 @@
           type: parsed.type,
           amount: parsed.amount,
           merchant: parsed.merchant,
-          note: strong ? '疑似重复（订单号相同）' : `疑似重复（${dupWindow}秒内已有同额记录）`,
+          note: dup.isRepayment && TB.Rules.bankChannel(parsed.channel) ? '疑似重复（90秒内有同额还款）' : strong ? '疑似重复（订单号相同）' : `疑似重复（${dupWindow}秒内已有同额记录）`,
           category: cls.category,
           channel: parsed.channel,
           source: 'auto',
           status: 'pending',
+          isRepayment:!!parsed.isRepayment,creditAccount:parsed.creditAccount||'',
+          bankName:parsed.bankName,bankFallback:parsed.bankFallback,
           possibleDup: true, checkoutId: parsed.checkoutId, orderRef: parsed.orderRef, merchantOrderRef: parsed.merchantOrderRef,
           flowRef: parsed.flowRef, partial: parsed.partial, social: parsed.social,
           ledgerId,
@@ -598,6 +693,7 @@
           createdAt: nowMs,
           linkedAssetId: null
         };
+        this.bindTrace(dupTx);
         this.state.transactions.unshift(dupTx);
         this.saveAndRefresh();
         TB.Bridge.vibrate(20);
@@ -612,6 +708,7 @@
           `疑似重复：${dupTx.merchant} ¥${dupTx.amount.toFixed(2)}`,
           '仍要记账',
           () => {
+            dupTx.userReviewed = true;
             dupTx.possibleDup = false;
             dupTx.status = 'confirmed';
             dupTx.note = '';
@@ -637,6 +734,8 @@
           return ts > 0 && Math.abs(nowMs - ts) <= burstSec * 1000;
         });
         if (burstTarget) {
+          this.bindTrace(burstTarget);
+          this.recordStage('已合并订单拆分扣款');
           const prevSnap = Object.assign({}, burstTarget);
           const partA = Array.isArray(burstTarget.mergedParts) && burstTarget.mergedParts.length > 0
             ? burstTarget.mergedParts
@@ -721,6 +820,7 @@
         needsReview: parsed.needsReview,
         merchantFromPackage: parsed.merchantFromPackage,
         platform: parsed.platform,
+        bankName:parsed.bankName,bankFallback:parsed.bankFallback,
         bankSuffix: parsed.bankSuffix,
         checkoutId: parsed.checkoutId,
         merchantOrderRef: parsed.merchantOrderRef,
@@ -759,6 +859,7 @@
       if (newTx.type === 'refund' && !original) this.recordStage(newTx.needsReview ? '退款待核实' : '未关联原单或等待确认');
       if (newTx.needsReview && shouldConfirmSilently) newTx.debugTrace.events[0].step = '待确认入账';
       if (original) pushTrace(newTx, '退款自动关联');
+      this.bindTrace(newTx);
       this.state.transactions.unshift(newTx);
       if (this.saveAndRefresh() === false) {
         this.recordStage('本地保存失败');
@@ -776,12 +877,15 @@
         && !newTx.needsReview
         && !newTx.isRepayment && !newTx.social && newTx.type !== 'refund' && !cls.matched
       ) {
+        const aiTrace={...this.trace,generation:this.traceGeneration};
+        this.recordStage('AI · 已请求文本解析 · 含交易文本、渠道和金额');
         const snapshotRaw = payload.rawText;
         TB.AiParser.parseText(snapshotRaw, this.state, { channel: parsed.channel, amount: parsed.amount })
           .then((aiRes) => {
+            if (aiTrace.generation!==this.traceGeneration) return;
             if (!aiRes || (!aiRes.shopName && !aiRes.shopItem) || newTx.userReviewed ||
-                newTx.status !== 'pending' || !this.state.transactions.includes(newTx)) return;
-            if (aiRes.confidence <= Number(newTx.confidence || 0)) return;
+                newTx.status !== 'pending' || !this.state.transactions.includes(newTx)) return this.recordStage('AI · 无可用建议或账单已变更',aiTrace);
+            if (aiRes.confidence <= Number(newTx.confidence || 0)) return this.recordStage('AI · 未采用，置信度未提高',aiTrace);
             if (aiRes.shopName && TB.Rules.partyRank(newTx) < 2 && !TB.Rules.merchantIdentity(aiRes.shopName).isPackage) {
               newTx.shopName = aiRes.shopName;
               newTx.merchant = aiRes.shopName;
@@ -800,12 +904,13 @@
             newTx.confidence = aiRes.confidence;
             newTx.confidenceLevel = aiRes.confidenceLevel;
             newTx.aiEnhanced = true;
+            this.recordStage('AI · 已采用 · 商户建议 '+!!aiRes.shopName+' · 商品建议 '+!!aiRes.shopItem,aiTrace);
             pushTrace(newTx, 'AI文本兜底');
             this.saveAndRefresh();
             this.toast(`AI 已精修：${newTx.merchant}${newTx.note ? ` · ${newTx.note}` : ''}`);
           })
-          .catch(() => {});
-      }
+          .catch(() => {if(aiTrace.generation===this.traceGeneration)this.recordStage('AI · 请求或处理失败',aiTrace);});
+      } else this.recordStage('AI · 未启用或未满足条件');
 
       const cat = TB.Storage.getExpenseCategory(newTx.category);
       const txDisplayName = parsed.note ? `${newTx.merchant} · ${parsed.note}` : newTx.merchant;
@@ -854,6 +959,10 @@
     },
 
     handleEnrichTransaction(payload) {
+      return this.runTrace(payload,()=>this.processEnrich(payload));
+    },
+    processEnrich(payload) {
+      this.recordStage('补全送达 · 商户字段 '+!!payload?.merchant+' · 商品字段 '+!!payload?.note);
       const amt = Number(payload && payload.amount);
       if (!Number.isFinite(amt) || amt <= 0) return;
       const incoming = TB.Rules.merchantIdentity(payload.merchant);
@@ -866,14 +975,16 @@
         this.recordStage('历史凭证缺少交易编号，未自动补全');
         return;
       }
-      if (!inMerchant && !inNote && !inCreditMeta && !(incoming.unknown && payload.fallbackCreate)) return;
+      if (!inMerchant && !inNote && !inCreditMeta && !(incoming.unknown && payload.fallbackCreate)) return this.recordStage('补全缺少有效字段，未修改');
       const metaParsed = inCreditMeta ? TB.Rules.parseNotification(`已支付 ¥${amt.toFixed(2)}${inCreditMeta}`, payload.channel || '') : null;
 
       const channel = payload.channel || '';
       const nowMs = Date.now();
       const payloadTime = Number(payload.ts);
       const seenAt = payloadTime > 0 && payloadTime <= nowMs + 60000 ? payloadTime : nowMs;
-      const maxAgeMs = 21 * 86400000;
+      // 打开订单页的时间不等于原交易时间，缺少编号时不能跨天猜测。
+      const maxAgeMs = 120000;
+      let expired=0, rejected=0;
       const vagueNames = new Set(['微信支付', '支付宝支出', '未知商户', '拼多多平台商户', '淘宝平台商户', '京东平台商户']);
       const placeholderNotes = new Set(['', '待确认分类', '先用后付', '自动扣款', '免密扣款']);
       const isPlaceholderNote = (n) => placeholderNotes.has(String(n || '').trim());
@@ -885,19 +996,22 @@
         if (Math.abs(Number(t.amount || 0) - amt) > 0.005) return false;
         if (channel && t.channel && t.channel !== channel) return false;
         const ts = Number(t.createdAt || new Date(String(t.datetime || '').replace(' ', 'T')).getTime() || 0);
-        if (!(ts > 0) || Math.abs(seenAt - ts) > maxAgeMs) return false;
+        if (!(ts > 0) || Math.abs(seenAt - ts) > maxAgeMs) { expired++;return false; }
         const curM = String(t.merchant || '').trim();
         const isVagueMerchant = vagueNames.has(curM) ||
           (t.status === 'pending' && (t.merchantFromPackage || TB.Rules.merchantIdentity(curM).isPackage));
         // 安全保护：来自电商订单屏的“事后回填”只补全仍为模糊名或同一平台的账单，绝不误覆盖无关商户（如瑞幸/大米先生）
         if (inMerchant && !isVagueMerchant && curM !== inMerchant && !vagueNames.has(inMerchant)) return false;
         const sameMerchant = inMerchant && curM === inMerchant && !vagueNames.has(curM);
-        if (sameMerchant) return true;
+        if (sameMerchant && !TB.Rules.platformOnly(curM)) return true;
+        if (TB.Rules.platformOnly(inMerchant) && (source==='order_screen'||sameMerchant)) {rejected++;return false;}
         if (source === 'order_screen' && inMerchant && t.platform === inMerchant && Math.abs(seenAt - ts) <= 120000) return true;
         // 缺商户的候选只在接近支付的时段回填。历史页打开的时间不等于支付时间。
         return Boolean(channel) && Math.abs(seenAt - ts) <= 120000;
       });
+      this.recordStage('补全匹配 · 候选 '+candidates.length+' · 超时 '+expired+' · 仅平台排除 '+rejected);
       if (candidates.length === 0) {
+        this.recordStage(payload.fallbackCreate?'凭证无原单，尝试新建':'无可靠关联，未改动账单');
         // 分享/选图手动识别时，若没有可补全的历史同额账单，则自动新建一笔（防重不丢单）
         if (payload.fallbackCreate) {
           // 手动补录同一张凭证时，不重复生成已完整的记录。
@@ -910,11 +1024,12 @@
             nowMs - Number(t.createdAt || 0) <= 30000)) return;
           const ch = ['alipay', 'wechat', 'jd', 'unionpay', 'bank', 'ecny'].includes(channel) ? channel : 'wechat';
           const chName = {alipay:'支付宝', wechat:'微信支付', jd:'京东金融', unionpay:'云闪付', bank:'银行', ecny:'数字人民币'}[ch];
-          const mName = incoming.unknown ? String(payload.merchant).trim() : (inMerchant || chName);
+          const originName=ch==='bank' && /^[\u4e00-\u9fa5]{2,8}银行$/.test(payload.bankName||'') ? payload.bankName : chName;
+          const mName = incoming.unknown ? (String(payload.merchant||"").trim() || chName) : (inMerchant || chName);
           const raw = inNote
-            ? `${chName}：已支付 ¥${amt.toFixed(2)}，商户：${mName}，商品：${inNote}`
-            : `${chName}：已支付 ¥${amt.toFixed(2)}，商户：${mName}`;
-          this.handleIncomingNotification({ rawText: raw, channelHint: ch });
+            ? `${originName}：已支付 ¥${amt.toFixed(2)}，商户：${mName}，商品：${inNote}`
+            : `${originName}：已支付 ¥${amt.toFixed(2)}，商户：${mName}`;
+          this.handleIncomingNotification({ rawText: raw, channelHint: ch,ts:seenAt, reviewShot:source==='ocr_shot' });
         }
         return;
       }
@@ -922,6 +1037,8 @@
       // 同金额有多个候选时，不以最近一次代替订单身份。
       if (candidates.length !== 1) { this.recordStage('同额多笔，未自动补全'); return; }
       const target = candidates[0];
+      this.bindTrace(target);
+      const oldMerchant=target.merchant,oldNote=target.note;
       let changed = false;
       const currentIsPackage = target.status === 'pending' &&
         (target.merchantFromPackage || TB.Rules.merchantIdentity(target.merchant).isPackage);
@@ -949,8 +1066,8 @@
           changed = true;
         }
       }
-      if (!changed) return;
-
+      if (!changed) {this.recordStage('已有有效字段，未覆盖');return;}
+      this.recordStage('补全采用 · 商户改变 '+(oldMerchant!==target.merchant)+' · 商品改变 '+(oldNote!==target.note));
       const reCls = TB.Rules.classify(
         { ...target, rawText: `${target.merchant} ${target.note || ''}` },
         this.state
@@ -1131,6 +1248,7 @@
   }
 
   window.Toolbox.App = app;
+  if(app.recognitionEvents.length) app.pruneTrace();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else {
