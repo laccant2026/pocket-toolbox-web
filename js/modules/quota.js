@@ -14,6 +14,7 @@
     settingsOpen: false,
     loading: false,
     inFlightPromise: null,
+    lastHomeFetchAt: 0,
     error: '',
     snapshot: loadCache(),
     pollTimer: null,
@@ -179,6 +180,9 @@
       saveCache(snap);
       if (app.route === 'quota' && !ui.settingsOpen) {
         renderMain(document.getElementById('appMain'), app);
+      } else if (app.route === 'home') {
+        const homeSlot = document.getElementById('homeQuotaSummary');
+        if (homeSlot) homeSlot.innerHTML = renderHomeSummaryHtml(app);
       }
       return { ok: true, snapshot: snap };
     } catch (err) {
@@ -405,10 +409,6 @@
       ${ui.error ? `<div class="quota-err-banner">${app.esc(ui.error)}</div>` : ''}
 
       ${cardsHtml}
-
-      <div class="quota-foot-hint">
-        数据来源：电脑端 QuotaMonitor → 私有 Gist（${app.esc(GIST_FILE)}）· 仅本页前台刷新，切页即停不耗电
-      </div>
     `;
 
     const rf = document.getElementById('quotaRefreshBtn');
@@ -557,6 +557,49 @@
     }
   }
 
+  function pickHomeFiveHour(providerKey) {
+    const snap = ui.snapshot;
+    const cards = snap && Array.isArray(snap.cards) ? snap.cards : [];
+    const matched = cards.filter((c) => c && c.providerKey === providerKey && c.fiveHour && c.fiveHour.available);
+    if (!matched.length) return null;
+    const primary = matched.find((c) => /gemini|codex/i.test(String(c.cardId || c.title || ''))) || matched[0];
+    const pct = Math.max(0, Math.min(100, Number(primary.fiveHour.remainingPercent || 0)));
+    return {
+      pct,
+      text: `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`,
+      online: Boolean(primary.isOnline)
+    };
+  }
+
+  function renderHomeSummaryHtml(app) {
+    const warnPct = Number(app && app.state && app.state.settings && app.state.settings.quotaWarnPct || 20);
+    const rows = [
+      { key: 'agy', label: 'AGY', data: pickHomeFiveHour('antigravity') },
+      { key: 'codex', label: 'Codex', data: pickHomeFiveHour('codex') }
+    ];
+    return `<div class="home-quota-list">${rows.map((r) => {
+      const has = Boolean(r.data);
+      const pct = has ? r.data.pct : 0;
+      const tone = has ? pctTone(pct, warnPct) : 'muted';
+      const fillClass = tone === 'ok' ? r.key : tone;
+      return `
+        <div class="home-quota-row">
+          <span class="home-quota-name"><span class="home-quota-dot ${r.key}"></span>${r.label}</span>
+          <span class="home-quota-bar"><span class="home-quota-fill ${fillClass}" style="width:${pct}%"></span></span>
+          <span class="home-quota-pct ${tone}">${has ? r.data.text : '--'}</span>
+        </div>
+      `;
+    }).join('')}</div>`;
+  }
+
+  function refreshHomeIfStale(app) {
+    if (!app || !resolveToken(app.state && app.state.settings)) return;
+    const now = Date.now();
+    if (now - ui.lastHomeFetchAt < 30000) return;
+    ui.lastHomeFetchAt = now;
+    void fetchSnapshot(app, { silent: true });
+  }
+
   window.Toolbox.Modules.quota = {
     render,
     openSettings,
@@ -566,6 +609,8 @@
     onLeave,
     handleBack,
     fetchSnapshot,
+    renderHomeSummaryHtml,
+    refreshHomeIfStale,
     formatCountdown,
     formatResetClock,
     parseGistSnapshot
