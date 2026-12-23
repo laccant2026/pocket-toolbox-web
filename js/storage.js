@@ -2,7 +2,7 @@
 (function () {
   window.Toolbox = window.Toolbox || {};
   /* 单一版本源：严格遵循 SemVer（大重构.新功能.修Bug，禁止跳号） */
-  window.Toolbox.MODULE_VERSION = '3.10.0';
+  window.Toolbox.MODULE_VERSION = '3.11.1';
 
   const STORAGE_KEY = 'pocket_toolbox_state_v1';
 
@@ -542,7 +542,15 @@
     if (readFailed && !recovery) return false;
     try {
       syncActiveCategories(data);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      const value=JSON.stringify(data);
+      try { localStorage.setItem(STORAGE_KEY,value); }
+      catch (err) {
+        // 空间不足时优先保住账本，诊断可降级到会话内存。
+        if(err.name!=='QuotaExceededError'||!localStorage.getItem('ptRecognitionJournal3'))throw err;
+        localStorage.removeItem('ptRecognitionJournal3');
+        if(window.Toolbox.App)window.Toolbox.App.traceWarning='可用空间不足，诊断暂存于内存';
+        localStorage.setItem(STORAGE_KEY,value);
+      }
       readFailed = false;
       return true;
     } catch (e) {
