@@ -1,14 +1,14 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#0F9D7A">
+  <meta name="theme-color" content="#1E4D45">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <title>口袋工具箱 · 无感记账 & 归物本</title>
+  <title>轻匣 · 轻账 / 惜物 / 净屏 / 时额</title>
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="styles.css?v=2.7.0">
+  <link rel="stylesheet" href="styles.css?v=3.10.0">
 </head>
 <body>
   <div class="workspace">
@@ -18,7 +18,7 @@
         <!-- 顶部状态与标题栏 -->
         <header class="app-header">
           <div class="header-left">
-            <h1 class="header-title" id="headerTitle">口袋工具箱</h1>
+            <h1 class="header-title" id="headerTitle">轻匣</h1>
             <span class="env-badge" id="envBadge" title="当前运行环境">预览版</span>
           </div>
           <div class="header-actions" id="headerActions"></div>
@@ -82,7 +82,7 @@
       <div class="sim-section">
         <div class="sim-section-label">最近触发日志</div>
         <div class="sim-log" id="simLog">
-          <div class="sim-log-empty">点击上方场景按钮，看看“静默入账 / 待确认 / 大额提示归物本”怎么联动。</div>
+          <div class="sim-log-empty">点击上方场景按钮，看看“静默入账 / 待确认 / 大额提示惜物”怎么联动。</div>
         </div>
       </div>
 
@@ -93,21 +93,22 @@
   </div>
 
   <!-- 按依赖顺序加载 classic script，确保双击 index.html (file://) 也能直接运行 -->
-  <script src="js/icons.js?v=2.7.0"></script>
-  <script src="js/emoji-lib.js?v=2.7.0"></script>
-  <script src="js/db.js?v=2.7.0"></script>
-  <script src="js/storage.js?v=2.7.0"></script>
-  <script src="js/app-rules.js?v=2.7.0"></script>
-  <script src="js/rules.js?v=2.7.0"></script>
-  <script src="js/cloud.js?v=2.7.0"></script>
-  <script src="js/ai-parser.js?v=2.7.0"></script>
-  <script src="js/bridge.js?v=2.7.0"></script>
-  <script src="js/registry.js?v=2.7.0"></script>
-  <script src="js/modules/home.js?v=2.7.0"></script>
-  <script src="js/modules/ledger.js?v=2.7.0"></script>
-  <script src="js/modules/assets.js?v=2.7.0"></script>
-  <script src="js/modules/adskip.js?v=2.7.0"></script>
-  <script src="js/modules/settings.js?v=2.7.0"></script>
-  <script src="js/app.js?v=2.7.0"></script>
+  <script src="js/icons.js?v=3.10.0"></script>
+  <script src="js/emoji-lib.js?v=3.10.0"></script>
+  <script src="js/db.js?v=3.10.0"></script>
+  <script src="js/storage.js?v=3.10.0"></script>
+  <script src="js/app-rules.js?v=3.10.0"></script>
+  <script src="js/rules.js?v=3.10.0"></script>
+  <script src="js/cloud.js?v=3.10.0"></script>
+  <script src="js/ai-parser.js?v=3.10.0"></script>
+  <script src="js/bridge.js?v=3.10.0"></script>
+  <script src="js/registry.js?v=3.10.0"></script>
+  <script src="js/modules/home.js?v=3.10.0"></script>
+  <script src="js/modules/ledger.js?v=3.10.0"></script>
+  <script src="js/modules/assets.js?v=3.10.0"></script>
+  <script src="js/modules/adskip.js?v=3.10.0"></script>
+  <script src="js/modules/quota.js?v=3.10.0"></script>
+  <script src="js/modules/settings.js?v=3.10.0"></script>
+  <script src="js/app.js?v=3.10.0"></script>
 </body>
 </html>

@@ -1,26 +1,30 @@
-/* 轻量离线缓存与热更新骨架（联网优先强制绕过旧 HTTP 缓存，断网自动回退本地缓存） */
-const CACHE_NAME = 'pocket-toolbox-v2.7.0';
+﻿/* 轻量离线缓存与热更新骨架（联网优先强制绕过旧 HTTP 缓存，断网自动回退本地缓存） */
+const CACHE_NAME = 'pocket-toolbox-v3.10.0';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=2.7.0',
+  './styles.css?v=3.10.0',
   './manifest.json',
-  './js/icons.js?v=2.7.0',
-  './js/emoji-lib.js?v=2.7.0',
-  './js/db.js?v=2.7.0',
-  './js/storage.js?v=2.7.0',
-  './js/app-rules.js?v=2.7.0',
-  './js/rules.js?v=2.7.0',
-  './js/cloud.js?v=2.7.0',
-  './js/ai-parser.js?v=2.7.0',
-  './js/bridge.js?v=2.7.0',
-  './js/registry.js?v=2.7.0',
-  './js/modules/home.js?v=2.7.0',
-  './js/modules/ledger.js?v=2.7.0',
-  './js/modules/assets.js?v=2.7.0',
-  './js/modules/adskip.js?v=2.7.0',
-  './js/modules/settings.js?v=2.7.0',
-  './js/app.js?v=2.7.0'
+  './icon-192.png',
+  './icon-512.png',
+  './native-rules.json',
+  './js/icons.js?v=3.10.0',
+  './js/emoji-lib.js?v=3.10.0',
+  './js/db.js?v=3.10.0',
+  './js/storage.js?v=3.10.0',
+  './js/app-rules.js?v=3.10.0',
+  './js/rules.js?v=3.10.0',
+  './js/cloud.js?v=3.10.0',
+  './js/ai-parser.js?v=3.10.0',
+  './js/bridge.js?v=3.10.0',
+  './js/registry.js?v=3.10.0',
+  './js/modules/home.js?v=3.10.0',
+  './js/modules/ledger.js?v=3.10.0',
+  './js/modules/assets.js?v=3.10.0',
+  './js/modules/adskip.js?v=3.10.0',
+  './js/modules/quota.js?v=3.10.0',
+  './js/modules/settings.js?v=3.10.0',
+  './js/app.js?v=3.10.0'
 ];
 
 self.addEventListener('install', (event) => {
@@ -32,7 +36,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('pocket-toolbox-v') && k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -41,16 +45,21 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const reqUrl = new URL(event.request.url);
   // 仅对同源静态资源做 cache-no-store 联网优先更新，不影响外部 API（如 GitHub / GKD 订阅）
-  if (reqUrl.origin !== self.location.origin) return;
-  event.respondWith(
-    fetch(event.request, { cache: 'no-store' })
-      .then((response) => {
-        if (response && response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        }
-        return response;
-      })
-      .catch(() => caches.match(event.request))
-  );
+  if (reqUrl.origin !== self.location.origin || !reqUrl.href.startsWith(self.registration.scope)) return;
+  // 版本探测必须使用真实网络响应，不能回退至旧缓存。
+  if (reqUrl.searchParams.has('pt_check')) return;
+  reqUrl.hash = '';
+  if (!ASSETS.some(path => new URL(path, self.registration.scope).href === reqUrl.href)) return;
+  const responsePromise = fetch(event.request, { cache: 'no-store' });
+  event.waitUntil(responsePromise.then(async response => {
+    if (response.ok && !response.redirected) {
+      const copy = response.clone();
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(event.request, copy);
+    }
+  }).catch(() => {}));
+  event.respondWith(responsePromise.catch(async () => {
+    const cache = await caches.open(CACHE_NAME);
+    return await cache.match(event.request) || Response.error();
+  }));
 });
