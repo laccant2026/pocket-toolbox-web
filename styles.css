@@ -2951,6 +2951,70 @@ button, input, select, textarea {
   padding: 4px 8px 14px;
   line-height: 1.5;
 }
+/* 首页「时额」卡片内置双 5h 迷你进度条 */
+.home-quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  width: 100%;
+}
+.home-quota-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.home-quota-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 44px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-sub);
+  letter-spacing: -0.2px;
+}
+.home-quota-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.home-quota-dot.agy { background: #0F9D7A; }
+.home-quota-dot.codex { background: #6366F1; }
+.home-quota-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+  min-width: 24px;
+}
+.home-quota-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+.home-quota-fill.agy { background: linear-gradient(90deg, #0F9D7A, #2DD4BF); }
+.home-quota-fill.codex { background: linear-gradient(90deg, #6366F1, #818CF8); }
+.home-quota-fill.warn { background: var(--warning); }
+.home-quota-fill.danger { background: var(--danger); }
+.home-quota-fill.muted { background: #94A3B8; }
+.home-quota-pct {
+  width: 34px;
+  text-align: right;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.home-quota-pct.ok { color: var(--text-main); }
+.home-quota-pct.warn { color: var(--warning); }
+.home-quota-pct.danger { color: var(--danger); }
+.home-quota-pct.muted { color: var(--text-faint); }
 :root[data-theme="dark"] .quota-empty-icon {
   background: rgba(99, 102, 241, 0.2);
   color: #818CF8;
