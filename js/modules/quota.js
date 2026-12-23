@@ -19,6 +19,7 @@
     snapshot: loadCache(),
     pollTimer: null,
     tickTimer: null,
+    homeTickTimer: null,
     visibilityBound: false,
     activeApp: null
   };
@@ -200,6 +201,10 @@
     return run;
   }
 
+  function stopHomeTicker() {
+    if (ui.homeTickTimer) { clearInterval(ui.homeTickTimer); ui.homeTickTimer = null; }
+  }
+
   function stopTimers() {
     if (ui.pollTimer) { clearInterval(ui.pollTimer); ui.pollTimer = null; }
     if (ui.tickTimer) { clearInterval(ui.tickTimer); ui.tickTimer = null; }
@@ -239,9 +244,13 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         stopTimers();
+        stopHomeTicker();
       } else if (ui.activeApp && ui.activeApp.route === 'quota' && !ui.settingsOpen) {
         startTimers(ui.activeApp);
         void fetchSnapshot(ui.activeApp, { silent: true });
+      } else if (ui.activeApp && ui.activeApp.route === 'home') {
+        startHomeTicker(ui.activeApp);
+        refreshHomeIfStale(ui.activeApp);
       }
     });
   }
@@ -557,6 +566,22 @@
     }
   }
 
+  function formatHomeCountdown(win, nowMs) {
+    if (!win || !win.available) return '--';
+    if (win.isIdleFull) return '满额';
+    const resetMs = Number(win.resetsAt);
+    if (!Number.isFinite(resetMs) || resetMs <= 0) return '--';
+    const diffSec = Math.floor((resetMs - nowMs) / 1000);
+    if (diffSec <= 0) return '已重置';
+    const pad = (n) => String(n).padStart(2, '0');
+    const hrs = Math.floor(diffSec / 3600);
+    const mins = Math.floor((diffSec % 3600) / 60);
+    const secs = diffSec % 60;
+    if (hrs >= 1) return `${hrs}h${pad(mins)}m`;
+    if (mins >= 1) return `${mins}m${pad(secs)}s`;
+    return `${secs}s`;
+  }
+
   function pickHomeFiveHour(providerKey) {
     const snap = ui.snapshot;
     const cards = snap && Array.isArray(snap.cards) ? snap.cards : [];
@@ -566,13 +591,39 @@
     const pct = Math.max(0, Math.min(100, Number(primary.fiveHour.remainingPercent || 0)));
     return {
       pct,
-      text: `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`,
+      win: primary.fiveHour,
       online: Boolean(primary.isOnline)
     };
   }
 
+  function updateHomeCountdowns() {
+    const now = Date.now();
+    [['agy', 'antigravity'], ['codex', 'codex']].forEach(([key, providerKey]) => {
+      const el = document.querySelector(`[data-home-q-cd="${key}"]`);
+      if (!el) return;
+      const d = pickHomeFiveHour(providerKey);
+      el.textContent = d ? formatHomeCountdown(d.win, now) : '--';
+    });
+  }
+
+  function startHomeTicker(app) {
+    stopHomeTicker();
+    ui.activeApp = app;
+    ensureVisibilityHook();
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!app || app.route !== 'home') return;
+    ui.homeTickTimer = setInterval(() => {
+      if (!ui.activeApp || ui.activeApp.route !== 'home' || (typeof document !== 'undefined' && document.hidden)) {
+        stopHomeTicker();
+        return;
+      }
+      updateHomeCountdowns();
+    }, 1000);
+  }
+
   function renderHomeSummaryHtml(app) {
     const warnPct = Number(app && app.state && app.state.settings && app.state.settings.quotaWarnPct || 20);
+    const now = Date.now();
     const rows = [
       { key: 'agy', label: 'AGY', data: pickHomeFiveHour('antigravity') },
       { key: 'codex', label: 'Codex', data: pickHomeFiveHour('codex') }
@@ -582,17 +633,19 @@
       const pct = has ? r.data.pct : 0;
       const tone = has ? pctTone(pct, warnPct) : 'muted';
       const fillClass = tone === 'ok' ? r.key : tone;
+      const cdText = has ? formatHomeCountdown(r.data.win, now) : '--';
       return `
         <div class="home-quota-row">
           <span class="home-quota-name"><span class="home-quota-dot ${r.key}"></span>${r.label}</span>
           <span class="home-quota-bar"><span class="home-quota-fill ${fillClass}" style="width:${pct}%"></span></span>
-          <span class="home-quota-pct ${tone}">${has ? r.data.text : '--'}</span>
+          <span class="home-quota-pct ${tone}" data-home-q-cd="${r.key}">${cdText}</span>
         </div>
       `;
     }).join('')}</div>`;
   }
 
   function refreshHomeIfStale(app) {
+    startHomeTicker(app);
     if (!app || !resolveToken(app.state && app.state.settings)) return;
     const now = Date.now();
     if (now - ui.lastHomeFetchAt < 30000) return;
@@ -607,11 +660,13 @@
     isSettingsOpen,
     resetSettings,
     onLeave,
+    stopHomeTicker,
     handleBack,
     fetchSnapshot,
     renderHomeSummaryHtml,
     refreshHomeIfStale,
     formatCountdown,
+    formatHomeCountdown,
     formatResetClock,
     parseGistSnapshot
   };
