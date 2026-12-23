@@ -2962,14 +2962,14 @@ button, input, select, textarea {
 .home-quota-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 .home-quota-name {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  width: 44px;
+  width: 42px;
   flex-shrink: 0;
   font-size: 11px;
   font-weight: 700;
@@ -2990,7 +2990,7 @@ button, input, select, textarea {
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.22);
   overflow: hidden;
-  min-width: 24px;
+  min-width: 20px;
 }
 .home-quota-fill {
   display: block;
@@ -3004,12 +3004,13 @@ button, input, select, textarea {
 .home-quota-fill.danger { background: var(--danger); }
 .home-quota-fill.muted { background: #94A3B8; }
 .home-quota-pct {
-  width: 34px;
+  width: 44px;
   text-align: right;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .home-quota-pct.ok { color: var(--text-main); }
 .home-quota-pct.warn { color: var(--warning); }

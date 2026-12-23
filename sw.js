@@ -1,30 +1,30 @@
 /* 轻量离线缓存与热更新骨架（联网优先强制绕过旧 HTTP 缓存，断网自动回退本地缓存） */
-const CACHE_NAME = 'pocket-toolbox-v3.11.1';
+const CACHE_NAME = 'pocket-toolbox-v3.11.2';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=3.11.1',
+  './styles.css?v=3.11.2',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
   './native-rules.json',
-  './js/icons.js?v=3.11.1',
-  './js/emoji-lib.js?v=3.11.1',
-  './js/db.js?v=3.11.1',
-  './js/storage.js?v=3.11.1',
-  './js/app-rules.js?v=3.11.1',
-  './js/rules.js?v=3.11.1',
-  './js/cloud.js?v=3.11.1',
-  './js/ai-parser.js?v=3.11.1',
-  './js/bridge.js?v=3.11.1',
-  './js/registry.js?v=3.11.1',
-  './js/modules/home.js?v=3.11.1',
-  './js/modules/ledger.js?v=3.11.1',
-  './js/modules/assets.js?v=3.11.1',
-  './js/modules/adskip.js?v=3.11.1',
-  './js/modules/quota.js?v=3.11.1',
-  './js/modules/settings.js?v=3.11.1',
-  './js/app.js?v=3.11.1'
+  './js/icons.js?v=3.11.2',
+  './js/emoji-lib.js?v=3.11.2',
+  './js/db.js?v=3.11.2',
+  './js/storage.js?v=3.11.2',
+  './js/app-rules.js?v=3.11.2',
+  './js/rules.js?v=3.11.2',
+  './js/cloud.js?v=3.11.2',
+  './js/ai-parser.js?v=3.11.2',
+  './js/bridge.js?v=3.11.2',
+  './js/registry.js?v=3.11.2',
+  './js/modules/home.js?v=3.11.2',
+  './js/modules/ledger.js?v=3.11.2',
+  './js/modules/assets.js?v=3.11.2',
+  './js/modules/adskip.js?v=3.11.2',
+  './js/modules/quota.js?v=3.11.2',
+  './js/modules/settings.js?v=3.11.2',
+  './js/app.js?v=3.11.2'
 ];
 
 self.addEventListener('install', (event) => {
