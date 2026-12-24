@@ -8,7 +8,7 @@
     ledgerOpen: false, // 是否在轻账/惜物内打开了「轻账与惜物设置」
     ledgerSub: '', // '' | 'autobook' | 'ledger'
     aiExpanded: false, // AI 兜底配置输入框默认折叠
-    updateAdvExpanded: false, // 自定义热更新源默认折叠
+    updateAdvExpanded: false, // 独立安装包凭据和自定义更新源默认合并折叠
     shellUpdate: { stage: 'idle', message: '', progress: 0, hasUpdate: false, remoteCode: 0, remoteName: '', sizeBytes: 0, assetId: 0, notes: '' },
     webCheck: { busy:false, message:'', next:'', rules:'' },
     shellUpdateBound: false
@@ -66,6 +66,7 @@
   ];
 
   function openSubPage(page, app) {
+    if (page === 'about') ui.updateAdvExpanded = false;
     ui.subPage = page;
     if (window.history && typeof window.history.pushState === 'function') {
       try {
@@ -79,6 +80,7 @@
 
   function backToRoot(app, fromPop) {
     if (!ui.subPage) return false;
+    if (ui.subPage === 'about') ui.updateAdvExpanded = false;
     ui.subPage = '';
     if (!fromPop && window.history && typeof window.history.replaceState === 'function') {
       try {
@@ -1429,10 +1431,10 @@
       try { web.rules = bridge.refreshNativeRules() ? '已请求刷新识别规则' : ''; } catch (_) { web.rules = '规则刷新失败'; }
       if (isolatedMode && !isolated.configured) {
         shellReady=true;
-        web.shellNote='独立更新凭据未配置或不可用，请在下方重新配置；不会使用备份凭据';
+        web.shellNote='独立更新凭据未配置或不可用，请展开「高级设置」重新配置；不会使用备份凭据';
       } else if (isolated && !isolatedMode && repo.toLowerCase()==='laccant2026/pocket-toolbox-updates') {
         shellReady=true;
-        web.shellNote='请将独立更新凭据配置到原生入口；旧备份字段不会用于该独立仓库';
+        web.shellNote='请展开「高级设置」，在原生入口配置独立更新凭据；旧备份字段不会用于该独立仓库';
       } else if (!isolatedMode && (!token || typeof window.AndroidBridge.checkShellUpdate !== 'function')) {
         shellReady = true;
         web.shellNote = '未检查安装包，请检查更新凭据或外壳支持情况';
@@ -1514,27 +1516,30 @@
           ${web.busy ? (upd.stage === 'downloading' ? '正在下载…' : upd.stage === 'installing' ? '正在打开安装程序…' : '检查中…') : '检查并更新'}
         </button>
         <div class="setting-desc" style="margin-top:8px;">发现新版后自动更新。${isAndroid ? '安装包将自动下载，系统会要求确认安装。' : ''}</div>
-        ${isolated ? `
-          <div style="margin-top:10px;padding-top:9px;border-top:1px dashed var(--border);">
-            <div class="setting-title">独立安装包更新凭据</div>
-            <div class="setting-desc" style="margin:5px 0;">${isolated.enabled ? (isolated.configured ? '独立更新已配置 · 本机加密存储' : '独立更新未配置或凭据不可用 · 不会回退到备份凭据') : '目前沿用旧更新方式；可选择独立只读凭据，不改变备份或反馈。'}</div>
-            <div class="setting-desc" style="margin:5px 0;">仅授权 pocket-toolbox-updates 仓库的 Contents 只读权限。请在原生安全输入框内自行输入，不要通过聊天分享令牌。</div>
-            <button id="configureIsolatedUpdateBtn" type="button" class="btn btn-sm btn-soft btn-block" ${web.busy ? 'disabled' : ''}>${isolated.enabled ? '管理独立更新凭据' : '启用独立更新凭据'}</button>
-          </div>
-        ` : ''}
         <div style="margin-top:10px;padding-top:9px;border-top:1px dashed var(--border);">
-          <button type="button" id="toggleUpdateAdvBtn" style="background:none;border:none;padding:0;color:var(--text-faint);font-size:11.5px;cursor:pointer;">
-            ${ui.updateAdvExpanded ? '收起高级更新源 ▴' : '高级：自定义更新源 ▾'}
+          <button type="button" id="toggleUpdateAdvBtn" class="btn btn-sm btn-soft btn-block" aria-expanded="${ui.updateAdvExpanded}" aria-controls="updateAdvancedPanel" style="display:flex;align-items:center;justify-content:space-between;">
+            <span>高级设置</span><span aria-hidden="true">${ui.updateAdvExpanded ? '▴' : '▾'}</span>
           </button>
-          ${ui.updateAdvExpanded ? `
-            <div style="margin-top:8px;">
-              <input class="search-input" style="width:100%;margin-bottom:8px;" id="hotUpdateUrlInput" type="url" value="${app.esc(isAndroid ? window.Toolbox.Bridge.getAppUrl() : window.Toolbox.Bridge.DEFAULT_HOT_UPDATE_URL)}" placeholder="https://laccant2026.github.io/pocket-toolbox-web/">
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                <button class="btn btn-sm btn-soft" style="height:32px;" type="button" id="hotUpdateApplyBtn">保存并拉取</button>
-                <button class="btn btn-sm" style="height:32px;" type="button" id="hotUpdateLocalBtn">切回内置离线版</button>
+          <div id="updateAdvancedPanel" ${ui.updateAdvExpanded ? '' : 'hidden'}>
+            ${ui.updateAdvExpanded ? `
+              ${isolated ? `
+                <div style="margin-top:12px;">
+                  <div class="setting-title">独立安装包更新凭据</div>
+                  <div class="setting-desc" style="margin:5px 0;">${isolated.enabled ? (isolated.configured ? '独立更新已配置 · 本机加密存储' : '独立更新未配置或凭据不可用 · 不会回退到备份凭据') : '目前沿用旧更新方式；可选择独立只读凭据，不改变备份或反馈。'}</div>
+                  <div class="setting-desc" style="margin:5px 0;">仅授权 pocket-toolbox-updates 仓库的 Contents 只读权限。请在原生安全输入框内自行输入，不要通过聊天分享令牌。</div>
+                  <button id="configureIsolatedUpdateBtn" type="button" class="btn btn-sm btn-soft btn-block" ${web.busy ? 'disabled' : ''}>${isolated.enabled ? '管理独立更新凭据' : '启用独立更新凭据'}</button>
+                </div>
+              ` : ''}
+              <div style="margin-top:12px;${isolated ? 'padding-top:10px;border-top:1px dashed var(--border);' : ''}">
+                <div class="setting-title" style="margin-bottom:8px;">自定义更新源</div>
+                <input class="search-input" style="width:100%;margin-bottom:8px;" id="hotUpdateUrlInput" type="url" value="${app.esc(isAndroid ? window.Toolbox.Bridge.getAppUrl() : window.Toolbox.Bridge.DEFAULT_HOT_UPDATE_URL)}" placeholder="https://laccant2026.github.io/pocket-toolbox-web/">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                  <button class="btn btn-sm btn-soft" style="height:32px;" type="button" id="hotUpdateApplyBtn">保存并拉取</button>
+                  <button class="btn btn-sm" style="height:32px;" type="button" id="hotUpdateLocalBtn">切回内置离线版</button>
+                </div>
               </div>
-            </div>
-          ` : ''}
+            ` : ''}
+          </div>
         </div>
       </div>
 
