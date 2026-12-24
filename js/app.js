@@ -83,6 +83,8 @@
     recognitionEvents: readRecognitionEvents(),
     traceGeneration:0,
     clearRecognitionEvents() {
+      this.checkoutHint = null;
+      this.flashOcrHint = null;
       this.traceGeneration++;
       this.recognitionEvents = [];
       this.traceWarning = '';
@@ -440,7 +442,7 @@
 
     recordStage(detail, ctx=this.trace, extra=false) {
       const ts=Date.now();
-      this.recognitionEvents.unshift({ts,tag:'识别',detail,extra,trace:ctx?.trace||TB.Storage.uid('event'),origin:ctx?.origin||ts,tx:ctx?.tx});
+      this.recognitionEvents.unshift({ts,mode: TB.Bridge.recognitionMode?.()?.enabled ? 'experiment' : 'stable',tag:'识别',detail,extra,trace:ctx?.trace||TB.Storage.uid('event'),origin:ctx?.origin||ts,tx:ctx?.tx});
       if(!this.trace || ctx!==this.trace) this.pruneTrace();
     },
     bindTrace(tx) {
@@ -497,12 +499,45 @@
       parsed.ledgerId = ledgerId;
       if (/^[0-9a-f-]{36}$/i.test(payload.checkoutId || '')) parsed.checkoutId = payload.checkoutId;
       parsed.createdAt = nowMs;
+      parsed.nativeKinds=['screen','notification'].includes(payload.sourceKind)?[payload.sourceKind]:[];
+      parsed.attemptId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(payload.attemptId||'')?payload.attemptId:'';
+      const boundItem=typeof payload.verifiedItem==='string'&&payload.verifiedItem.length<=64?TB.Rules.purchaseNote(payload.verifiedItem):'';
+      parsed.verifiedGoods=!!(parsed.checkoutId&&payload.verifiedGoods&&boundItem);
+      if(parsed.verifiedGoods)parsed.note=parsed.shopItem=boundItem;
       if(payload.reviewShot) { parsed.needsReview=true; this.recordStage('截图补记，等待人工核对'); }
       if (TB.Rules.identityConflict(parsed, this.state.transactions)) {
         parsed.needsReview = true;
         parsed.confidence = Math.min(0.5, parsed.confidence);
         parsed.confidenceLevel = 'low';
         parsed.identityConflict = true;
+      }
+      const nativeMatch=TB.Rules.nativeReconciliation(parsed,this.state.transactions);
+      if(nativeMatch) this.recordStage('分级查重 · 候选 '+nativeMatch.count+' · '+(nativeMatch.target?nativeMatch.level:nativeMatch.count?'拒绝歧义或同源复用':'无可证明关联'));
+      if(nativeMatch?.target){
+        const target=nativeMatch.target;
+        this.bindTrace(target);
+        target.nativeKinds=[...new Set([...(target.nativeKinds||[]),...parsed.nativeKinds])];
+        if(!target.userReviewed){
+          if(TB.Rules.partyRank(parsed)>TB.Rules.partyRank(target)||(['支付宝支出','微信支付','未知商户'].includes(target.merchant)&&!['支付宝支出','微信支付','未知商户'].includes(parsed.merchant))){
+            target.merchant=target.shopName=parsed.merchant;target.merchantFromPackage=parsed.merchantFromPackage;
+          }
+          if(parsed.platform&&!target.platform)target.platform=parsed.platform;
+          if(parsed.verifiedGoods && (!target.verifiedGoods||target.shopItem===parsed.shopItem)){
+            target.shopItem=target.note=parsed.shopItem;target.verifiedGoods=true;
+          } else if(!target.shopItem&&parsed.shopItem&&!target.note) target.note=target.shopItem=parsed.shopItem;
+          target.checkoutId ||= parsed.checkoutId;target.attemptId ||= parsed.attemptId;
+          target.flowRef ||= parsed.flowRef;target.orderRef ||= parsed.orderRef;target.merchantOrderRef ||= parsed.merchantOrderRef;
+          target.confidence=Math.max(Number(target.confidence||0),Number(parsed.confidence||0));
+          target.confidenceLevel=target.confidence>=0.8?'high':target.confidence>=0.58?'medium':'low';
+          if(parsed.createdAt<target.createdAt){target.createdAt=parsed.createdAt;target.datetime=parsed.datetime;}
+          if(this.checkoutHint && target.checkoutId===this.checkoutHint.captureId) this.applyCashierHint(target,this.checkoutHint);
+          if(target.status==='pending'){
+            const c=TB.Rules.classify({...target,rawText:target.merchant+' '+(target.shopItem||'')},this.state);
+            if(c.matched){target.category=c.category;if(this.state.settings.silentAutoRecord&&TB.Rules.autoRecordAllowed(target))target.status='confirmed';}
+          }
+        }
+        this.recordStage('付款合并 · 保留账单编号；'+(target.userReviewed?'人工字段不覆盖':target.verifiedGoods?'保留已验证商品':'无可靠商品不猜测'));
+        this.saveAndRefresh();return;
       }
       const packet = TB.Rules.matchPacketReceipt(parsed, this.state.transactions);
       if (packet) {
@@ -558,6 +593,7 @@
         shellVersion: devInfo.shellVersion || (TB.Bridge.isAndroidShell() ? 'unknown' : 'web'),
         moduleVersion: (this.state && this.state.moduleVersion) || TB.MODULE_VERSION,
         initial: {
+          platform: parsed.platform || '',
           type: parsed.type,
           bankName:parsed.bankName,
           amount: parsed.amount,
@@ -686,6 +722,7 @@
           status: 'pending',
           isRepayment:!!parsed.isRepayment,creditAccount:parsed.creditAccount||'',
           bankName:parsed.bankName,bankFallback:parsed.bankFallback,
+          nativeKinds:parsed.nativeKinds,attemptId:parsed.attemptId,verifiedGoods:parsed.verifiedGoods,
           possibleDup: true, checkoutId: parsed.checkoutId, orderRef: parsed.orderRef, merchantOrderRef: parsed.merchantOrderRef,
           flowRef: parsed.flowRef, partial: parsed.partial, social: parsed.social,
           ledgerId,
@@ -816,6 +853,7 @@
 
       const shouldConfirmSilently = this.state.settings.silentAutoRecord && cls.matched && TB.Rules.autoRecordAllowed(parsed);
       const newTx = {
+        nativeKinds:parsed.nativeKinds,attemptId:parsed.attemptId,verifiedGoods:parsed.verifiedGoods,
         flowRef: parsed.flowRef, partial: parsed.partial,
         needsReview: parsed.needsReview,
         merchantFromPackage: parsed.merchantFromPackage,
@@ -833,7 +871,7 @@
         merchant: parsed.merchant,
         shopName: parsed.shopName || parsed.merchant,
         shopItem: parsed.shopItem || parsed.note || '',
-        note: parsed.note || (cls.matched ? '' : cls.reason),
+        note: TB.Rules.purchaseNote(parsed.note),
         category: cls.category,
         channel: parsed.channel,
         ruleId: parsed.ruleId || '',
@@ -855,6 +893,18 @@
         debugTrace: makeTrace(shouldConfirmSilently ? '静默入账' : '待确认入账')
       };
 
+      if (['alipay','wechat'].includes(newTx.channel) && (payload.reviewShot || /(?:代扣|免密|自动扣款|先用后付|续费|转账|红包|还款)/.test(payload.rawText))) newTx.cashierExcluded = true;
+      const mode = this.syncRecognitionMode();
+      const hint = this.checkoutHint;
+      const hintMatchChannel = (mode.enabled ? ['alipay','wechat','jd','unionpay','bank'] : ['alipay','wechat']).includes(newTx.channel);
+      if (hint && nowMs >= hint.ts && hintMatchChannel && newTx.type === 'expense') {
+        const sameId = Boolean(newTx.checkoutId && hint.captureId && newTx.checkoutId === hint.captureId);
+        const dupAmountNearby = !sameId && this.state.transactions.some(t => t.ledgerId === ledgerId && t.type === 'expense' && Math.abs(t.createdAt-nowMs) <= 12000 && Math.round(t.amount*100) === hint.cents);
+        if (!hint.conflict && (!newTx.cashierExcluded || sameId) && !dupAmountNearby) {
+          this.applyCashierHint(newTx, hint);
+        }
+      }
+      this.applyFlashOcrHint(newTx, this.flashOcrHint);
       const original = TB.Rules.linkRefund(newTx, this.state.transactions);
       if (newTx.type === 'refund' && !original) this.recordStage(newTx.needsReview ? '退款待核实' : '未关联原单或等待确认');
       if (newTx.needsReview && shouldConfirmSilently) newTx.debugTrace.events[0].step = '待确认入账';
@@ -865,6 +915,7 @@
         this.recordStage('本地保存失败');
         return;
       }
+      if (hint && nowMs >= hint.ts && hintMatchChannel && newTx.type === 'expense') this.checkoutHint = null;
       this.recordStage(original ? '退款已关联' : newTx.status === 'pending' ? '已放入待确认' : '已保存');
       TB.Bridge.vibrate(20);
 
@@ -882,8 +933,8 @@
         const snapshotRaw = payload.rawText;
         TB.AiParser.parseText(snapshotRaw, this.state, { channel: parsed.channel, amount: parsed.amount })
           .then((aiRes) => {
-            if (aiTrace.generation!==this.traceGeneration) return;
-            if (!aiRes || (!aiRes.shopName && !aiRes.shopItem) || newTx.userReviewed ||
+            if (aiTrace.generation!==this.traceGeneration || newTx.needsReview) return;
+            if (!aiRes || (!aiRes.shopName && !aiRes.shopItem) || newTx.userReviewed || newTx.verifiedGoods || newTx.checkoutId ||
                 newTx.status !== 'pending' || !this.state.transactions.includes(newTx)) return this.recordStage('AI · 无可用建议或账单已变更',aiTrace);
             if (aiRes.confidence <= Number(newTx.confidence || 0)) return this.recordStage('AI · 未采用，置信度未提高',aiTrace);
             if (aiRes.shopName && TB.Rules.partyRank(newTx) < 2 && !TB.Rules.merchantIdentity(aiRes.shopName).isPackage) {
@@ -913,7 +964,7 @@
       } else this.recordStage('AI · 未启用或未满足条件');
 
       const cat = TB.Storage.getExpenseCategory(newTx.category);
-      const txDisplayName = parsed.note ? `${newTx.merchant} · ${parsed.note}` : newTx.merchant;
+      const txDisplayName = TB.Rules.purchaseTitle(newTx);
       const isBigExpense = newTx.type === 'expense'
         && this.state.settings.promptAssetEnabled
         && newTx.amount >= Number(this.state.settings.assetThreshold || 100);
@@ -958,18 +1009,203 @@
       }
     },
 
+    // 两条原生队列可能反序送达。优先可靠编号，严格校验应用/平台、账本、时间线与金额；平台线索绝不当作已核实店名。
+    applyStableCashierHint(tx, hint) {
+      const sameStore = !!hint?.store && tx.merchant === hint.store;
+      const addGoods = !!hint?.goods && !TB.Rules.purchaseNote(tx.shopItem) && !TB.Rules.purchaseNote(tx.note);
+      if (!hint || hint.conflict || tx.identityConflict || tx.mergedParts || tx.type !== 'expense' || tx.social || tx.isRepayment || tx.possibleDup ||
+          !['alipay','wechat'].includes(tx.channel) || (hint.wallet && tx.channel !== hint.wallet) || tx.source !== 'auto' || tx.userReviewed || tx.checkoutId ||
+          tx.ledgerId !== hint.ledger || tx.createdAt < hint.ts || tx.createdAt - hint.ts > 12000 ||
+          Math.round(tx.amount * 100) !== hint.cents || (tx.platform && tx.platform !== hint.platform && !(hint.platform === '淘宝闪购' && tx.platform === '淘宝')) ||
+          (!sameStore && !['支付宝支出','微信支付','未知商户',hint.platform].includes(tx.merchant) && !(hint.platform === '淘宝闪购' && tx.merchant === '淘宝')) ||
+          (sameStore && !addGoods && tx.platform === hint.platform)) return false;
+      tx.platform = hint.platform;
+      tx.merchant = tx.shopName = hint.store || tx.platform;
+      tx.note = TB.Rules.purchaseNote(tx.note);
+      if (addGoods) tx.note = tx.shopItem = hint.goods;
+      tx.needsReview = true;
+      tx.status = 'pending';
+      tx.confidenceLevel = 'low';
+      tx.confidence = Math.min(Number(tx.confidence || 0), 0.5);
+      this.recordStage('收银台关联 · 同额短时待确认 · 店铺 '+!!hint.store+' · 商品 '+!!tx.shopItem);
+      return true;
+    },
+    syncRecognitionMode() {
+      const state = TB.Bridge.recognitionMode?.() || {enabled:false,epoch:0};
+      if (this.modeEpoch !== state.epoch) {
+        this.checkoutHint = null;
+        this.flashOcrHint = null;
+        this.checkoutInvalidatedAt = state.epoch;
+        this.modeEpoch = state.epoch;
+        if (!state.enabled) this.pruneTrace?.();
+      }
+      return state;
+    },
+    applyCashierHint(tx, hint) {
+      const mode = this.syncRecognitionMode();
+      if (!hint || (mode.epoch && hint.ts <= mode.epoch)) return false;
+      if (!mode.enabled) return this.applyStableCashierHint(tx, hint);
+      const sameStore = !!hint?.store && tx.merchant === hint.store;
+      const addGoods = !!hint?.goods && !TB.Rules.purchaseNote(tx.shopItem) && !TB.Rules.purchaseNote(tx.note);
+      const sameCheckoutId = Boolean(hint?.captureId && tx?.checkoutId && tx.checkoutId === hint.captureId);
+      // 普通购物候选已有可靠编号时，通知未提供同一编号就宁可保留真实账单原字段；
+      // 即使原生撤销事件由于付款优先队列而晚到，也不能按同金额捡回旧商品。
+      if (hint?.captureId && !sameCheckoutId && hint.platform !== '淘宝闪购' &&
+          (hint.goods || ['拼多多','淘宝','抖音','京东'].includes(hint.platform))) return false;
+      const allowedChannels = sameCheckoutId || hint?.platform === '京东'
+        ? ['alipay', 'wechat', 'jd', 'unionpay', 'bank']
+        : ['alipay', 'wechat'];
+      // 已核验商户与候选中的具体门店冲突，不能靠同一个编号改写人工或支付证据。
+      if(sameCheckoutId&&hint.store&&TB.Rules.partyRank(tx)>=2&&!['支付宝支出','微信支付','未知商户',hint.platform].includes(tx.merchant)&&tx.merchant!==hint.store)return false;
+      const maxWindow = sameCheckoutId ? 30000 : 12000;
+      if (!hint || hint.conflict || tx.identityConflict || tx.mergedParts || tx.type !== 'expense' || tx.social || tx.isRepayment || tx.possibleDup ||
+          !allowedChannels.includes(tx.channel) || (hint.wallet && tx.channel !== hint.wallet) || tx.source !== 'auto' || tx.userReviewed ||
+          (tx.checkoutId && !sameCheckoutId) ||
+          tx.ledgerId !== hint.ledger || tx.createdAt < hint.ts || tx.createdAt - hint.ts > maxWindow ||
+          Math.round(tx.amount * 100) !== hint.cents || (tx.platform && tx.platform !== hint.platform && !(hint.platform === '淘宝闪购' && tx.platform === '淘宝')) ||
+          (!sameCheckoutId && !sameStore && !['支付宝支出','微信支付','未知商户','京东金融','京东白条',hint.platform].includes(tx.merchant) && !(hint.platform === '淘宝闪购' && tx.merchant === '淘宝')) ||
+          (sameStore && !addGoods && tx.platform === hint.platform)) return false;
+      tx.platform = hint.platform;
+      if (hint.captureId && hint.platform === '淘宝闪购') tx.flashCheckoutId = hint.captureId;
+      if(hint.store || !sameCheckoutId || TB.Rules.partyRank(tx)<2 || ['支付宝支出','微信支付','未知商户'].includes(tx.merchant))tx.merchant = tx.shopName = hint.store || tx.platform;
+      tx.note = TB.Rules.purchaseNote(tx.note);
+      if (addGoods) {tx.note = tx.shopItem = hint.goods; if(sameCheckoutId)tx.verifiedGoods=true;}
+      if (!sameCheckoutId) {
+        tx.needsReview = true;
+        tx.status = 'pending';
+        tx.confidenceLevel = 'low';
+        tx.confidence = Math.min(Number(tx.confidence || 0), 0.5);
+      }
+      this.applyFlashOcrHint(tx, this.flashOcrHint);
+      this.recordStage((sameCheckoutId ? '编号关联' : '收银台关联') + ' · 店铺 ' + !!hint.store + ' · 商品 ' + !!tx.shopItem);
+      return true;
+    },
+    // OCR 只补备注。只有同一个结账编号能把读到的商品交给已有付款。
+    applyFlashOcrHint(tx, hint) {
+      if (!hint || hint.conflict || !this.syncRecognitionMode().enabled) return false;
+      const since = TB.Bridge.flashOcrSince();
+      if (!(since > 0 && since <= hint.ts) || !tx || tx.type !== 'expense' || tx.source !== 'auto' || tx.userReviewed ||
+          tx.possibleDup || tx.identityConflict || tx.mergedParts || tx.social || tx.isRepayment || tx.cashierExcluded ||
+          !['alipay', 'wechat'].includes(tx.channel) || (tx.platform && tx.platform !== '淘宝闪购') ||
+          (tx.checkoutId || tx.flashCheckoutId) !== hint.captureId || tx.ledgerId !== hint.ledger ||
+          Math.round(tx.amount * 100) !== hint.cents || tx.createdAt < hint.ts || tx.createdAt - hint.ts > 30000 ||
+          TB.Rules.purchaseNote(tx.shopItem) || TB.Rules.purchaseNote(tx.note)) return false;
+      if (this.state.transactions.some(other => other !== tx && other.ledgerId === tx.ledgerId &&
+          (other.checkoutId || other.flashCheckoutId) === hint.captureId)) return false;
+      tx.note = tx.shopItem = hint.goods;
+      tx.platform = '淘宝闪购';
+      this.recordStage('补全采用 · 闪购OCR商品已写入原账单');
+      return true;
+    },
+    receiveFlashOcr(payload, amt, goods) {
+      const captureId = String(payload.captureId || '');
+      const ts = Number(payload.ts);
+      const now = Date.now();
+      const since = TB.Bridge.flashOcrSince();
+      if (!(since > 0) || ts < since || payload.merchant !== '淘宝闪购' || !/^[0-9a-f-]{36}$/i.test(captureId) || !goods ||
+          goods.length > 48 || /[<>\n\r]|\d{7,}/.test(goods) || !Number.isFinite(ts) ||
+          ts > now + 1000 || now - ts > 120000) return;
+      const active = this.state.settings.activeLedgerId;
+      const ledger = active && active !== 'all' ? active : 'default';
+      const hint = {captureId, ts, cents: Math.round(amt * 100), goods, ledger};
+      const prev = this.flashOcrHint;
+      if (prev?.captureId === captureId && (prev.conflict || prev.goods !== goods || prev.cents !== hint.cents)) {
+        prev.conflict = true;
+        return this.recordStage('闪购OCR · 同一结账商品证据冲突');
+      }
+      const matches = this.state.transactions.filter(tx => tx.ledgerId === ledger &&
+        (tx.checkoutId || tx.flashCheckoutId) === captureId);
+      if (matches.length > 1) return this.recordStage('闪购OCR · 对应多笔付款，未补全');
+      if (matches.length === 1) {
+        const tx = matches[0];
+        if (!this.applyFlashOcrHint(tx, hint)) return this.recordStage('闪购OCR · 账单已有备注或关联条件不符');
+        this.bindTrace(tx);
+        this.saveAndRefresh();
+        return;
+      }
+      this.flashOcrHint = hint;
+      setTimeout(() => { if (this.flashOcrHint === hint) this.flashOcrHint = null; }, 120000);
+      this.recordStage('闪购OCR · 暂存商品，等待同一结账付款');
+    },
     handleEnrichTransaction(payload) {
       return this.runTrace(payload,()=>this.processEnrich(payload));
     },
     processEnrich(payload) {
+      const mode = this.syncRecognitionMode();
+      const source = String(payload && payload.source || '');
+      if (['app_checkout','flash_checkout_ocr','checkout_invalidate','order_screen','voucher','wechat_card'].includes(source) &&
+          mode.epoch > 0 && Number(payload?.ts || 0) <= mode.epoch) return this.recordStage('切换识别模式 · 上一代补全已忽略');
+      if (!mode.enabled && source === 'flash_checkout_ocr') return;
+      if (source === 'checkout_invalidate') {
+        const cid = String(payload && payload.captureId || '');
+        const cancelledAt = Number(payload.ts);
+        if (Number.isFinite(cancelledAt)) this.checkoutInvalidatedAt = Math.max(this.checkoutInvalidatedAt || 0, cancelledAt);
+        // 晚到旧代撤销不能删除已经重新建立的较新候选；旧编号/旧时间只清对应线索。
+        const invalidates = hint => hint && Number.isFinite(cancelledAt) && hint.ts <= cancelledAt &&
+          (!cid || hint.captureId === cid);
+        if (invalidates(this.checkoutHint)) this.checkoutHint = null;
+        if (invalidates(this.flashOcrHint)) this.flashOcrHint = null;
+        this.recordStage('结账失效 · 已清除暂存结账与OCR线索');
+        return;
+      }
       this.recordStage('补全送达 · 商户字段 '+!!payload?.merchant+' · 商品字段 '+!!payload?.note);
+      if (['app_checkout', 'flash_checkout_ocr'].includes(source) && Number(payload.ts) <= (this.checkoutInvalidatedAt || 0)) return;
       const amt = Number(payload && payload.amount);
       if (!Number.isFinite(amt) || amt <= 0) return;
       const incoming = TB.Rules.merchantIdentity(payload.merchant);
       const inMerchant = incoming.unknown ? '' : incoming.name;
       const inNote = String(payload.note || '').trim();
       const inCreditMeta = String(payload.creditMeta || '').trim();
-      const source = String(payload.source || '');
+      if (source === 'flash_checkout_ocr') return this.receiveFlashOcr(payload, amt, inNote);
+      // 旧外壳只有空备注的闪购收银台可提供平台提示，普通订单页不参与猜测。
+      const checkout = source === 'app_checkout';
+      const legacy = inMerchant === '淘宝闪购' && (source === 'flash_cashier' || (source === 'order_screen' && !inNote));
+      if (checkout && !TB.Rules.purchaseApp(inMerchant)) return this.recordStage('结账应用不在支持范围');
+      if ((checkout || legacy) && !payload.channel) {
+        const ts = Number(payload.ts), cents = Math.round(amt*100);
+        if (!(ts > 0) || !cents || ts > Date.now()+1000 || (!payload.captureId && Date.now()-ts > 120000)) return;
+        const active = this.state.settings.activeLedgerId;
+        const ledger = active && active !== 'all' ? active : 'default';
+        const store = source !== 'order_screen' ? String(payload.store || '').trim() : '';
+        const captureId = mode.enabled && checkout && /^[0-9a-f-]{36}$/i.test(payload.captureId || '') ? payload.captureId : '';
+        const hint = {ts,cents,ledger,store,captureId,platform:inMerchant,wallet:legacy?'alipay':'',goods:source !== 'order_screen' && inNote !== inMerchant && inNote !== store ? inNote : ''};
+        if (store && (TB.Rules.platformOnly(store) || TB.Rules.merchantIdentity(store).isPackage)) hint.store = '';
+        // 优先按可靠结账编号精准回填（乱序通知场景），绝不猜测多笔冲突
+        if (captureId) {
+          const byId = this.state.transactions.filter(t => t.ledgerId === ledger && t.type === 'expense' && t.checkoutId === captureId);
+          if (byId.length > 1) return this.recordStage('结账编号对应多笔付款，未覆盖');
+          if (byId.length === 1) {
+            const tx = byId[0];
+            if (this.applyCashierHint(tx, hint)) {
+              this.bindTrace(tx);
+              this.saveAndRefresh();
+            } else this.recordStage('编号关联 · 账单已核实或条件不符，未覆盖');
+            return;
+          }
+        }
+        // 已还原的同编号真实账单可按源时间乱序补全；过期的未匹配提示绝不复活。
+        if(Date.now()-ts>120000)return;
+        const recent = this.state.transactions.filter(t => t.ledgerId === ledger && t.type === 'expense' &&
+          Math.abs(t.createdAt-ts)<=12000 && Math.round(t.amount*100) === cents);
+        if (recent.length) {
+          const tx = recent[0];
+          if (recent.length===1 && tx.status==='pending' && !tx.cashierExcluded && this.applyCashierHint(tx,hint)) {
+            this.bindTrace(tx);
+            this.saveAndRefresh();
+          } else this.recordStage('收银台关联 · 已有同额交易，未覆盖');
+          return;
+        }
+        const prev = this.checkoutHint;
+        if (prev && prev.ledger===ledger && Math.abs(ts-prev.ts)<=12000) {
+          hint.conflict = prev.conflict || (prev.captureId && captureId && prev.captureId !== captureId) || prev.platform!==hint.platform || prev.cents!==cents || (prev.store && store && prev.store!==store) ||
+            (prev.goods && hint.goods && prev.goods!==hint.goods);
+          if (!hint.conflict) { hint.store ||= prev.store; hint.goods ||= prev.goods; }
+        }
+        this.checkoutHint = hint;
+        setTimeout(() => { if (this.checkoutHint === hint) this.checkoutHint = null; }, 120000);
+        this.recordStage('收银台关联 · 暂存平台线索，等待付款');
+        return;
+      }
       // 历史凭证回调带的是打开时间。同名同价也不足以确定原账单。
       if (source === 'stale_voucher') {
         this.recordStage('历史凭证缺少交易编号，未自动补全');
@@ -987,7 +1223,7 @@
       let expired=0, rejected=0;
       const vagueNames = new Set(['微信支付', '支付宝支出', '未知商户', '拼多多平台商户', '淘宝平台商户', '京东平台商户']);
       const placeholderNotes = new Set(['', '待确认分类', '先用后付', '自动扣款', '免密扣款']);
-      const isPlaceholderNote = (n) => placeholderNotes.has(String(n || '').trim());
+      const isPlaceholderNote = (n) => placeholderNotes.has(TB.Rules.purchaseNote(n));
 
       const candidates = this.state.transactions.filter((t) => {
         const active = this.state.settings.activeLedgerId;

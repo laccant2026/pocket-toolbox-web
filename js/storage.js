@@ -2,7 +2,7 @@
 (function () {
   window.Toolbox = window.Toolbox || {};
   /* 单一版本源：严格遵循 SemVer（大重构.新功能.修Bug，禁止跳号） */
-  window.Toolbox.MODULE_VERSION = '3.15.1';
+  window.Toolbox.MODULE_VERSION = '3.15.2';
 
   const STORAGE_KEY = 'pocket_toolbox_state_v1';
 

@@ -35,7 +35,9 @@
     const state = app.state;
     const previous = Array.isArray(state.handledPaymentIds) ? state.handledPaymentIds : [];
     const before = app.trace;
-    app.trace = {trace:event.id, origin:Number(event.ts)||Date.now()};
+    const origin=Number(event.originalAt || event.ts)||Date.now();
+    app.trace = {trace:event.id, origin};
+    if (event.enqueuedAt && event.dequeuedAt) app.recordStage?.('事件时钟 · 原 '+origin+' · 采 '+Number(event.capturedAt||origin)+' · 入 '+Number(event.enqueuedAt)+' · 出 '+Number(event.dequeuedAt||Date.now()),app.trace,true);
     app._savedInTrace = false;
     let mutated = false;
     let prevTransactions = null;
@@ -54,7 +56,7 @@
         mutated = true;
         try {
           if (enrich) app.handleEnrichTransaction(event);
-          else app.handleIncomingNotification({rawText:event.rawText, channelHint:event.channel, ts:event.ts, checkoutId:event.checkoutId});
+          else app.handleIncomingNotification({rawText:event.rawText,channelHint:event.channel,ts:origin,checkoutId:event.checkoutId,sourceKind:event.sourceKind,attemptId:event.attemptId,verifiedGoods:event.verifiedGoods===true,verifiedItem:event.verifiedItem});
         } catch (_) {
           rollback('处理异常，恢复账单并等待重投');
           return false;
