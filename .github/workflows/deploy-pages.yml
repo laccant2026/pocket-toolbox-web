@@ -31,6 +31,9 @@ jobs:
             unzip -o pocket-toolbox-web.zip -d _site
           fi
 
+      - name: Require real, versioned changelogs in the deployed ZIP
+        run: node .github/scripts/check-release-notes.cjs web _site
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
